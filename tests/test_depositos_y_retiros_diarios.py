@@ -1,11 +1,15 @@
 from datetime import date, datetime
 from decimal import Decimal
+import gzip
 import sqlite3
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.exc import DBAPIError
 
@@ -14,6 +18,9 @@ from app.modules.auth.dependencies import get_current_auth_context
 from app.modules.auth.schemas import AuthContext, UsuarioTokenPayload
 from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.dependencies import (
     get_depositos_y_retiros_diarios_service,
+)
+from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.repositories.redis_depositos_y_retiros_diarios_cache import (
+    RedisDepositosYRetirosDiariosCache,
 )
 from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.repositories.sql_depositos_y_retiros_diarios_repository import (
     CorteDepositosYRetiros,
@@ -234,13 +241,26 @@ def test_sql_no_usa_datos_actuales_cuando_falta_el_cierre(corte):
     assert len(db.calls) == 1
 
 
+def test_sql_devuelve_corte_vacio_sin_leer_movimientos_si_es_anterior_al_inicio():
+    db = SessionFake({
+        "fecha": datetime(2026, 11, 3), "cerrado": True, "cierre": datetime(2026, 11, 4, 3),
+    })
+    resultado = SqlDepositosYRetirosDiariosRepository(db).obtener_diario(
+        fecha_inicio=date(2026, 11, 5), fecha_fin=date(2026, 11, 6),
+        fecha_sistema=date(2026, 11, 6), id_agencia=0,
+    )
+    assert resultado == CorteDepositosYRetiros(date(2026, 11, 3), [])
+    assert len(db.calls) == 1
+
+
 class LibroSqlite:
-    """Ejecuta el SELECT real; adapta solo literal Unicode, fecha y metadatos TOP."""
+    """Ejecuta el SELECT con datos de prueba sin versionado temporal."""
 
     def __init__(self):
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
         self.calls = []
+        self.corte = {"fecha": date(2026, 11, 6), "cerrado": False, "cierre": None}
         for schema in ("FINANCIERO", "AHORROS", "GENERAL", "SEGURIDAD"):
             self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
         self.connection.executescript("""
@@ -274,12 +294,22 @@ class LibroSqlite:
     def execute(self, statement, params):
         self.calls.append((str(statement), params))
         if "CALENDARIO_SISTEMA" in str(statement):
-            return Resultado(row={"fecha": date(2026, 11, 6), "cerrado": False, "cierre": None})
+            return Resultado(row=self.corte)
+        if "FOR SYSTEM_TIME" in str(statement):
+            statement = text(str(statement).replace("FOR SYSTEM_TIME AS OF :cierre", ""))
         compiled = statement.params(**params).compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True})
         sql = str(compiled).replace("N'", "'").replace("CAST(MT.FECHASISTEMA AS date)", "DATE(MT.FECHASISTEMA)")
         parameters = [compiled.params[name] for name in compiled.positiontup]
         parameters = [value.isoformat() if isinstance(value, date) else value for value in parameters]
-        return Resultado(rows=[dict(r) for r in self.connection.execute(sql, parameters)])
+        return Resultado(rows=[
+            dict(
+                fila,
+                fecha=date.fromisoformat(fila["fecha"]),
+                depositos=Decimal(str(fila["depositos"])),
+                retiros=Decimal(str(fila["retiros"])),
+            )
+            for fila in self.connection.execute(sql, parameters)
+        ])
 
 
 @pytest.fixture
@@ -294,6 +324,106 @@ def consultar(libro, agencia=0):
         fecha_inicio=date(2026, 11, 1), fecha_fin=date(2026, 11, 6),
         fecha_sistema=date(2026, 11, 6), id_agencia=agencia,
     ).filas
+
+
+@pytest.fixture
+def redis_diario():
+    datos = {}
+    cliente = MagicMock()
+    cliente.mget.side_effect = lambda claves: [datos.get(clave) for clave in claves]
+    pipeline = cliente.pipeline.return_value.__enter__.return_value
+    pipeline.set.side_effect = lambda clave, valor, *, ex: datos.update({clave: valor})
+    return cliente, pipeline, datos
+
+
+def test_cache_historica_reutiliza_dias_sin_perder_reversos_al_corte(libro, redis_diario):
+    cliente, pipeline, datos = redis_diario
+    libro.corte = {
+        "fecha": date(2026, 11, 5), "cerrado": True, "cierre": datetime(2026, 11, 5, 23),
+    }
+    original = libro.movimiento(valor=100)
+    reverso = libro.movimiento(dia="2026-11-05", debito=1, valor=100)
+    libro.connection.execute(
+        "INSERT INTO FINANCIERO.MOVIMIENTO_TRANSACCION_REVERSO VALUES (?,?)", (original, reverso)
+    )
+    libro.movimiento(valor=12.34)
+    servicio = DepositosYRetirosDiariosService(
+        SqlDepositosYRetirosDiariosRepository(libro), Fuente(), RedisDepositosYRetirosDiariosCache(cliente),
+    )
+    dia_vacio = request(fecha_inicio="2026-11-05", fecha_fin="2026-11-05", id_agencia=2)
+    assert servicio.obtener(dia_vacio, auth()).filas == []
+    assert list(map(gzip.decompress, datos.values())) == [b"[]"]
+
+    periodo = request(fecha_fin="2026-11-05", id_agencia=2)
+    respuesta = servicio.obtener(periodo, auth())
+    assert respuesta.filas[0].valores[0].depositos == 12.34
+    assert respuesta.filas[0].valores[4].retiros == 0
+    sql, params = libro.calls[-1]
+    assert "FOR SYSTEM_TIME AS OF :cierre" in sql
+    assert params["hasta_exclusivo"] == date(2026, 11, 5)
+    assert params["hasta_corte_exclusivo"] == date(2026, 11, 6)
+    assert len(datos) == 5
+    assert all(":2:" in clave for clave in datos)
+    assert all(llamada.kwargs["ex"] == 21600 for llamada in pipeline.set.call_args_list)
+
+    libro.calls.clear()
+    assert servicio.obtener(periodo, auth()) == respuesta
+    assert servicio.obtener(dia_vacio, auth()).filas == []
+    assert len(libro.calls) == 2
+    assert all("CALENDARIO_SISTEMA" in sentencia for sentencia, _ in libro.calls)
+    assert pipeline.execute.call_count == 2
+
+
+def test_cache_historica_separa_agencia_consolidado_y_version_de_corte(libro, redis_diario):
+    cliente, _, datos = redis_diario
+    libro.corte = {
+        "fecha": date(2026, 11, 5), "cerrado": True, "cierre": datetime(2026, 11, 5, 23),
+    }
+    libro.movimiento(dia="2026-11-05", valor=10)
+    libro.movimiento(dia="2026-11-05", valor=20, cuenta="otra")
+    servicio = DepositosYRetirosDiariosService(
+        SqlDepositosYRetirosDiariosRepository(libro), Fuente(), RedisDepositosYRetirosDiariosCache(cliente),
+    )
+    diario = request(fecha_inicio="2026-11-05", fecha_fin="2026-11-05", id_agencia=2)
+    assert len(servicio.obtener(diario, auth()).filas) == 1
+    consolidado = diario.model_copy(update={"id_agencia": 0})
+    assert {fila.id_agencia for fila in servicio.obtener(consolidado, auth()).filas} == {2, 17}
+
+    libro.corte["cierre"] = datetime(2026, 11, 6, 1)
+    libro.movimiento(dia="2026-11-05", valor=7)
+    assert servicio.obtener(diario, auth()).filas[0].valores[0].depositos == 17
+    assert len(datos) == 3
+
+
+@pytest.mark.parametrize("cerrado", [False, True])
+def test_cache_omite_solicitudes_que_incluyen_el_dia_operativo(libro, redis_diario, cerrado):
+    cliente, _, datos = redis_diario
+    libro.corte["cerrado"] = cerrado
+    if cerrado:
+        libro.corte["cierre"] = datetime(2026, 11, 6, 20)
+    libro.movimiento(dia="2026-11-06", valor=15)
+    servicio = DepositosYRetirosDiariosService(
+        SqlDepositosYRetirosDiariosRepository(libro), Fuente(), RedisDepositosYRetirosDiariosCache(cliente),
+    )
+    assert servicio.obtener(request(), auth()).filas[0].valores[-1].depositos == 15
+    cliente.mget.assert_not_called()
+    cliente.pipeline.assert_not_called()
+    assert datos == {}
+
+
+def test_redis_no_disponible_el_reporte_historico_usa_sql(libro, redis_diario):
+    cliente, _, _ = redis_diario
+    cliente.mget.side_effect = RedisConnectionError("Redis no disponible")
+    libro.corte = {
+        "fecha": date(2026, 11, 5), "cerrado": True, "cierre": datetime(2026, 11, 5, 23),
+    }
+    libro.movimiento(dia="2026-11-05", valor=10)
+    servicio = DepositosYRetirosDiariosService(
+        SqlDepositosYRetirosDiariosRepository(libro), Fuente(), RedisDepositosYRetirosDiariosCache(cliente),
+    )
+    respuesta = servicio.obtener(request(fecha_fin="2026-11-05"), auth())
+    assert respuesta.filas[0].valores[-1].depositos == 10
+    cliente.pipeline.assert_not_called()
 
 
 def test_sql_incluye_cualquier_tipo_que_agregue_o_quite_saldo(libro):
@@ -380,7 +510,7 @@ def test_sql_suma_detalles_una_vez_y_respeta_extremos_inclusivos(libro):
     libro.movimiento(dia="2026-11-06 23:59:59", valor=20)
     libro.movimiento(dia="2026-11-07 00:00:00", valor=999)
     filas = consultar(libro)
-    assert {f["fecha"]: f["depositos"] for f in filas} == {"2026-11-01": 25, "2026-11-06": 20}
+    assert {f["fecha"]: f["depositos"] for f in filas} == {date(2026, 11, 1): 25, date(2026, 11, 6): 20}
 
 
 def test_desglose_diario_conserva_tipo_sentido_y_totales_desde_el_sql(libro):
@@ -393,7 +523,7 @@ def test_desglose_diario_conserva_tipo_sentido_y_totales_desde_el_sql(libro):
     libro.movimiento(tipo=3, dia="2026-11-02", valor=8)
     # No perder movimientos por un nombre de catálogo ausente.
     libro.movimiento(tipo=99999, valor=3)
-    filas = [dict(f, fecha=date.fromisoformat(f["fecha"])) for f in consultar(libro)]
+    filas = consultar(libro)
     fuente = Fuente(filas)
     respuesta = DepositosYRetirosDiariosService(fuente, fuente).obtener(request(), auth())
     dia = respuesta.filas[0].valores[0]

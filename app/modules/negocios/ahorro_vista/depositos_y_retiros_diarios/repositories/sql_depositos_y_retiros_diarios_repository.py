@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import logging
@@ -30,21 +31,27 @@ def _es_deadlock(error: DBAPIError) -> bool:
 @dataclass(frozen=True)
 class CorteDepositosYRetiros:
     fecha: date
-    filas: list[dict[str, Any]]
+    filas: Sequence[Mapping[str, Any]]
 
 
 @dataclass(frozen=True)
-class _Corte:
+class CorteConsultaDiaria:
     fecha: date
     cierre: datetime | None
     en_linea: bool
+
+
+LecturaFilasDiarias = Callable[[date, date], Sequence[Mapping[str, Any]]]
+ResolverFilasHistoricas = Callable[
+    [CorteConsultaDiaria, LecturaFilasDiarias], Sequence[Mapping[str, Any]]
+]
 
 
 class SqlDepositosYRetirosDiariosRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def _obtener_corte(self, fecha_fin: date, fecha_sistema: date) -> _Corte | None:
+    def _obtener_corte(self, fecha_fin: date, fecha_sistema: date) -> CorteConsultaDiaria | None:
         corte = self.db.execute(text("""
             SELECT TOP (1) CAST(CS.FECHASISTEMA AS date) AS fecha,
                 CS.SECERRO AS cerrado, C.FECHACIERREVISTA AS cierre
@@ -66,16 +73,18 @@ class SqlDepositosYRetirosDiariosRepository:
         en_linea = fecha == fecha_sistema and not corte["cerrado"]
         if not en_linea and corte["cierre"] is None:
             return None
-        return _Corte(fecha, corte["cierre"], en_linea)
+        return CorteConsultaDiaria(fecha, corte["cierre"], en_linea)
 
     def obtener_diario(
         self, *, fecha_inicio: date, fecha_fin: date, fecha_sistema: date, id_agencia: int,
+        resolver_historico: ResolverFilasHistoricas | None = None,
     ) -> CorteDepositosYRetiros | None:
         for intento in range(3):
             try:
                 return self._consultar_diario(
                     fecha_inicio=fecha_inicio, fecha_fin=fecha_fin,
                     fecha_sistema=fecha_sistema, id_agencia=id_agencia,
+                    resolver_historico=resolver_historico,
                 )
             except DBAPIError as error:
                 if not _es_deadlock(error):
@@ -91,10 +100,26 @@ class SqlDepositosYRetirosDiariosRepository:
 
     def _consultar_diario(
         self, *, fecha_inicio: date, fecha_fin: date, fecha_sistema: date, id_agencia: int,
+        resolver_historico: ResolverFilasHistoricas | None,
     ) -> CorteDepositosYRetiros | None:
         corte = self._obtener_corte(fecha_fin, fecha_sistema)
         if corte is None:
             return None
+        if corte.fecha < fecha_inicio:
+            return CorteDepositosYRetiros(corte.fecha, [])
+
+        def leer_filas(inicio: date, fin: date) -> Sequence[Mapping[str, Any]]:
+            return self._leer_filas(corte, inicio, fin, id_agencia)
+
+        if resolver_historico is not None and fecha_fin < fecha_sistema and not corte.en_linea:
+            filas = resolver_historico(corte, leer_filas)
+        else:
+            filas = leer_filas(fecha_inicio, corte.fecha)
+        return CorteDepositosYRetiros(corte.fecha, filas)
+
+    def _leer_filas(
+        self, corte: CorteConsultaDiaria, fecha_inicio: date, fecha_fin: date, id_agencia: int,
+    ) -> Sequence[Mapping[str, Any]]:
         temporal = "" if corte.en_linea else "FOR SYSTEM_TIME AS OF :cierre"
         filtro_agencia = "AND CU.IDAGENCIA = :id_agencia" if id_agencia else ""
         # Compensar detalles solo dentro de la misma operación y cuenta. Así los
@@ -103,7 +128,7 @@ class SqlDepositosYRetirosDiariosRepository:
         # No se leen saldos, tasas, ítems ni clientes y no se crean tablas temporales.
         statement = text(f"""
             WITH MovimientosNetos AS (
-                SELECT MT.ID AS id_movimiento, MT.IDTRANSACCION AS id_transaccion, CM.NUMEROCUENTA,
+                SELECT MT.IDTRANSACCION AS id_transaccion, CM.NUMEROCUENTA,
                     CAST(MT.FECHASISTEMA AS date) AS fecha,
                     SUM(CASE WHEN MD.DEBITO = 0 THEN MD.VALOR ELSE -MD.VALOR END) AS variacion
                 FROM FINANCIERO.MOVIMIENTO_TRANSACCION AS MT
@@ -118,7 +143,7 @@ class SqlDepositosYRetirosDiariosRepository:
                     INNER JOIN FINANCIERO.MOVIMIENTO_TRANSACCION AS MR
                         ON MR.ID = R.IDMOVIMIENTOREVERSO
                     WHERE R.IDMOVIMIENTO = MT.ID
-                      AND MR.FECHASISTEMA < :hasta_exclusivo
+                      AND MR.FECHASISTEMA < :hasta_corte_exclusivo
                   )
                   AND NOT EXISTS (
                     SELECT 1 FROM FINANCIERO.MOVIMIENTO_TRANSACCION_REVERSO AS R
@@ -147,7 +172,8 @@ class SqlDepositosYRetirosDiariosRepository:
                     COALESCE(NULLIF(LTRIM(RTRIM(CU.CODIGOUSUARIOOFICIAL)), N''), N'SIN USUARIO'),
                     CU.CODIGOTIPOCUENTA, M.fecha, M.id_transaccion
             )
-            SELECT X.*,
+            SELECT X.id_agencia, X.codigo_usuario, X.codigo_producto, X.fecha,
+                X.id_transaccion, X.depositos, X.retiros,
                 COALESCE(NULLIF(LTRIM(RTRIM(A.NOMBRE)), N''), N'SIN AGENCIA') AS agencia,
                 COALESCE(NULLIF(LTRIM(RTRIM(U.NOMBRE)), N''), X.codigo_usuario) AS nombre_asesor,
                 COALESCE(NULLIF(LTRIM(RTRIM(TC.NOMBRE)), N''), X.codigo_producto) AS producto_ahorro,
@@ -158,9 +184,9 @@ class SqlDepositosYRetirosDiariosRepository:
             INNER JOIN AHORROS.TIPO_CUENTA AS TC ON TC.CODIGO = X.codigo_producto
             LEFT JOIN FINANCIERO.TRANSACCION AS T ON T.ID = X.id_transaccion
         """)
-        filas = self.db.execute(statement, {
+        return self.db.execute(statement, {
             "fecha_inicio": fecha_inicio,
-            "hasta_exclusivo": corte.fecha + timedelta(days=1),
+            "hasta_exclusivo": fecha_fin + timedelta(days=1),
+            "hasta_corte_exclusivo": corte.fecha + timedelta(days=1),
             "id_agencia": id_agencia, "cierre": corte.cierre,
         }).mappings().all()
-        return CorteDepositosYRetiros(corte.fecha, [dict(fila) for fila in filas])

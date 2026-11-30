@@ -1,11 +1,19 @@
-from datetime import datetime, timedelta
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
+from typing import Any
 
 from fastapi import HTTPException
 
 from app.modules.auth.schemas import AuthContext
+from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.repositories.redis_depositos_y_retiros_diarios_cache import (
+    RedisDepositosYRetirosDiariosCache,
+)
 from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.repositories.sql_depositos_y_retiros_diarios_repository import (
+    CorteConsultaDiaria,
     DeadlockDiarioError,
+    LecturaFilasDiarias,
     SqlDepositosYRetirosDiariosRepository,
 )
 from app.modules.negocios.ahorro_vista.depositos_y_retiros_diarios.schemas import (
@@ -24,9 +32,11 @@ class DepositosYRetirosDiariosService:
     def __init__(
         self, repository: SqlDepositosYRetirosDiariosRepository,
         catalogo: SqlSituacionCrediticiaAsesoresRepository,
+        cache: RedisDepositosYRetirosDiariosCache | None = None,
     ) -> None:
         self.repository = repository
         self.catalogo = catalogo
+        self.cache = cache
 
     def obtener(
         self, body: DepositosYRetirosDiariosRequest, auth: AuthContext,
@@ -38,8 +48,13 @@ class DepositosYRetirosDiariosService:
             raise HTTPException(400, "fecha_fin no puede superar la fecha del sistema.")
         if body.id_agencia and not self.catalogo.obtener_nombre_agencia(body.id_agencia):
             raise HTTPException(404, "La agencia no existe.")
+        parametros = body.model_dump()
+        if self.cache is not None:
+            parametros["resolver_historico"] = partial(
+                self._leer_historico, fecha_inicio=body.fecha_inicio, id_agencia=body.id_agencia,
+            )
         try:
-            corte = self.repository.obtener_diario(**body.model_dump(), fecha_sistema=fecha_sistema)
+            corte = self.repository.obtener_diario(**parametros, fecha_sistema=fecha_sistema)
         except DeadlockDiarioError as error:
             raise HTTPException(
                 503, "No se pudo completar la consulta por un conflicto temporal de bloqueos. Intente nuevamente.",
@@ -100,3 +115,32 @@ class DepositosYRetirosDiariosService:
                 f.agencia, f.nombre_asesor, f.codigo_usuario, f.codigo_producto,
             )),
         )
+
+    def _leer_historico(
+        self, corte: CorteConsultaDiaria, leer_filas: LecturaFilasDiarias,
+        *, fecha_inicio: date, id_agencia: int,
+    ) -> Sequence[Mapping[str, Any]]:
+        if self.cache is None or corte.cierre is None:
+            return leer_filas(fecha_inicio, corte.fecha)
+
+        dias = [
+            fecha_inicio + timedelta(days=i)
+            for i in range((corte.fecha - fecha_inicio).days + 1)
+        ]
+        filas_por_dia = self.cache.obtener(dias, id_agencia, corte.fecha, corte.cierre)
+        if filas_por_dia is None:
+            return leer_filas(fecha_inicio, corte.fecha)
+        faltantes: dict[date, list[Mapping[str, Any]]] = {
+            dia: [] for dia in dias if dia not in filas_por_dia
+        }
+        if faltantes:
+            # Un solo rango acotado mantiene el mismo corte incluso si faltan días intermedios.
+            for fila in leer_filas(next(iter(faltantes)), next(reversed(faltantes))):
+                fecha = fila["fecha"]
+                if isinstance(fecha, datetime):
+                    fecha = fecha.date()
+                if fecha in faltantes:
+                    faltantes[fecha].append(fila)
+            self.cache.guardar(faltantes, id_agencia, corte.fecha, corte.cierre)
+            filas_por_dia.update(faltantes)
+        return [fila for dia in dias for fila in filas_por_dia[dia]]
