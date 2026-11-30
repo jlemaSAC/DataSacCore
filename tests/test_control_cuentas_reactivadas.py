@@ -10,19 +10,20 @@ from sqlalchemy.dialects.mssql import pyodbc
 from app.main import app
 from app.modules.auth.dependencies import get_current_auth_context
 from app.modules.auth.schemas import AuthContext, UsuarioTokenPayload
-from app.modules.negocios.cuentas.control_cuentas_activas.dependencies import (
-    get_control_cuentas_activas_service,
+from app.modules.negocios.cuentas.control_cuentas_reactivadas.dependencies import (
+    get_control_cuentas_reactivadas_service,
 )
-from app.modules.negocios.cuentas.control_cuentas_activas.repositories.sql_control_cuentas_activas_repository import (
+from app.modules.negocios.cuentas.control_cuentas_reactivadas.repositories.sql_control_cuentas_reactivadas_repository import (
     _AGRUPADOS,
     _MOVIMIENTO_REACTIVACION,
-    SqlControlCuentasActivasRepository,
+    SqlControlCuentasReactivadasRepository,
 )
-from app.modules.negocios.cuentas.control_cuentas_activas.service import ControlCuentasActivasService
+from app.modules.negocios.cuentas.control_cuentas_reactivadas.service import ControlCuentasReactivadasService
 from app.modules.negocios.cuentas.sql_cuentas import AGENCIA_EXPANDIBLE
 
 
-URL = "/negocios/cuentas/control-de-cuentas-activas"
+URL = "/negocios/cuentas/control-de-cuentas-reactivadas"
+URL_ANTERIOR = "/negocios/cuentas/control-de-cuentas-activas"
 FILTROS = {"fecha_inicio": "2026-11-01", "fecha_fin": "2026-11-24", "id_agencia": 2}
 
 
@@ -40,19 +41,22 @@ def cliente(monkeypatch):
                     "id_agencia": id_agencia, "agencia": f"Agencia {id_agencia}",
                     "codigo_tipo_cuenta": "002", "tipo_cuenta": "Vista",
                     "codigo_asesor": asesor, "asesor": asesor, "cargo": "CAPTADOR",
-                    "cantidad_cuentas": cuentas, "cantidad_reactivaciones": reactivaciones,
+                    "cantidad_cuentas": cuentas,
                     "total_recaudado": Decimal(importe) if importe is not None else None,
                 }
-                for id_agencia, asesor, cuentas, reactivaciones, importe in [
-                    (2, "ANA", 2, 3, "23.50"),
-                    (2, "BEA", 1, 1, "3.25"),
-                    (17, "LUIS", 1, 1, None),
+                for id_agencia, asesor, cuentas, importe in [
+                    (2, "ANA", 2, "23.50"),
+                    (2, "BEA", 1, "3.25"),
+                    (17, "LUIS", 1, None),
                 ]
             ]
 
-        def obtener_gerentes_oficina(self, agencias):
-            assert agencias == {"Agencia 2", "Agencia 17"}
-            return [{"IdAgencia": 2, "Cargo": "JEFE DE AGENCIA", "GerenteOficina": "María"}]
+        def obtener_jefes_agencia(self, agencias):
+            assert agencias == [2, 17]
+            return [{
+                "id_agencia": 2, "cargo_jefe_agencia": "JEFE DE AGENCIA",
+                "nombre_jefe_agencia": "María",
+            }]
 
         def obtener_detalle(self, agencias, inicio, fin, *, cargos, asesores, desplazamiento, tamano_pagina,
                             codigo_tipo_cuenta, sin_paginacion):
@@ -63,7 +67,7 @@ def cliente(monkeypatch):
             return [{
                 "id_reactivacion": id_reactivacion, "fecha_reactivacion": date(2026, 11, 12),
                 "numero_cuenta": "001", "titular": None, "tipo_cuenta": "Vista", "agencia": "Matriz",
-                "asesor": "ANA", "cargo": "CAPTADOR", "transaccion": "DEPOSITO",
+                "asesor": "ANA", "transaccion": "DEPOSITO",
                 "valor_transaccion": Decimal("15.50"),
             } for id_reactivacion in (range(3, 104) if sin_paginacion else [3])]
 
@@ -73,8 +77,8 @@ def cliente(monkeypatch):
         fecha_sistema=datetime(2026, 11, 24, 13, 0),
     ))
     monkeypatch.setitem(app.dependency_overrides, get_current_auth_context, lambda: auth)
-    monkeypatch.setitem(app.dependency_overrides, get_control_cuentas_activas_service,
-                        lambda: ControlCuentasActivasService(fuente, fuente, fuente))
+    monkeypatch.setitem(app.dependency_overrides, get_control_cuentas_reactivadas_service,
+                        lambda: ControlCuentasReactivadasService(fuente, fuente))
     return TestClient(app)
 
 
@@ -82,19 +86,16 @@ def cliente(monkeypatch):
 def test_endpoints_devuelven_resumen_consolidado_y_detalle(cliente, sin_paginacion):
     resumen = cliente.post(URL, json={**FILTROS, "id_agencia": 0, "ids_agencia": [17, 2, 17]})
     assert resumen.status_code == 200
-    assert resumen.json()["total"] == {
-        "cantidad_cuentas": 4, "cantidad_reactivaciones": 5,
-        "total_recaudado": "26.75",
-    }
-    assert [fila["id_agencia"] for fila in resumen.json()["resumen"]] == [2, 17]
-    assert resumen.json()["resumen"][0]["cantidad_cuentas"] == 3
-    assert resumen.json()["resumen"][0]["total_recaudado"] == "26.75"
-    assert resumen.json()["resumen"][0]["cargo_jefe_agencia"] == "JEFE DE AGENCIA"
-    assert resumen.json()["resumen"][0]["nombre_jefe_agencia"] == "María"
-    assert resumen.json()["resumen"][1]["nombre_jefe_agencia"] is None
+    assert set(resumen.json()) == {"jefes_agencia", "desglose"}
+    assert resumen.json()["jefes_agencia"] == [{
+        "id_agencia": 2, "cargo_jefe_agencia": "JEFE DE AGENCIA", "nombre_jefe_agencia": "María",
+    }]
     ana, bea, luis = resumen.json()["desglose"]
     assert [ana["codigo_asesor"], bea["codigo_asesor"], luis["codigo_asesor"]] == ["ANA", "BEA", "LUIS"]
     assert ana["total_recaudado"] == "23.50"
+    assert ana["cantidad_cuentas"] == 2
+    assert "cantidad_reactivaciones" not in ana
+    assert "nombre_jefe_agencia" not in ana
     assert luis["total_recaudado"] is None
 
     paginacion = {"sin_paginacion": True} if sin_paginacion else {"desplazamiento": 25}
@@ -109,7 +110,18 @@ def test_endpoints_devuelven_resumen_consolidado_y_detalle(cliente, sin_paginaci
     assert detalle.json()["filas"][0]["asesor"] == "ANA"
     assert detalle.json()["filas"][0]["transaccion"] == "DEPOSITO"
     assert detalle.json()["filas"][0]["valor_transaccion"] == "15.50"
-    assert "moneda_transaccion" not in detalle.json()["filas"][0]
+    assert "cargo" not in detalle.json()["filas"][0]
+
+
+def test_url_anterior_conserva_alias_y_documenta_la_ruta_nueva(cliente):
+    body = {**FILTROS, "id_agencia": 0, "ids_agencia": [2, 17]}
+    nueva = cliente.post(URL, json=body)
+    anterior = cliente.post(URL_ANTERIOR, json=body)
+    assert nueva.status_code == anterior.status_code == 200
+    assert anterior.json() == nueva.json()
+    rutas = app.openapi()["paths"]
+    assert URL in rutas and URL + "/detalle" in rutas
+    assert URL_ANTERIOR not in rutas
 
 
 @pytest.mark.parametrize(("cambios", "estado"), [
@@ -130,7 +142,7 @@ def test_exige_bearer(monkeypatch, sufijo):
     def servicio():
         raise AssertionError("La consulta sin token no debe construir el servicio.")
 
-    monkeypatch.setitem(app.dependency_overrides, get_control_cuentas_activas_service, servicio)
+    monkeypatch.setitem(app.dependency_overrides, get_control_cuentas_reactivadas_service, servicio)
     assert TestClient(app).post(URL + sufijo, json=FILTROS).status_code == 401
 
 
@@ -164,7 +176,7 @@ def test_resumen_identifica_transiciones_y_cuentas_unicas_con_el_historial_compl
                 (ID, NUMEROCUENTA, CODIGOESTADOCAMBIO, FECHA, FECHAPROCESO)
             VALUES (?, ?, ?, ?, ?)
         """, [
-            (1, "reincidente", "I", "2026-11-01 00:00:00", "2026-11-01 12:00:00"),
+            (1, "reincidente", "I", "2026-11-01 00:00:00", "2026-10-31 12:00:00"),
             (2, "reincidente", "A", "2026-11-02 00:00:00", "2026-11-02 12:00:00"),
             (3, "reincidente", "I", "2026-11-05 00:00:00", "2026-11-05 12:00:00"),
             (4, "reincidente", "A", "2026-11-05 00:00:00", "2026-11-05 12:00:00"),
@@ -176,6 +188,7 @@ def test_resumen_identifica_transiciones_y_cuentas_unicas_con_el_historial_compl
             (10, "fuera_rango", "I", "2026-11-25 00:00:00", "2026-11-25 12:00:00"),
             (11, "reincidente", "I", "2026-11-05 00:00:00", "2026-11-05 16:00:00"),
             (12, "reincidente", "A", "2026-11-05 00:00:00", "2026-11-05 16:00:00"),
+            (13, "reincidente", "A", "2026-10-30 00:00:00", "2026-10-30 12:00:00"),
         ])
 
         movimientos = """
@@ -195,9 +208,10 @@ def test_resumen_identifica_transiciones_y_cuentas_unicas_con_el_historial_compl
         filas = db.execute(resumen.bindparams(AGENCIA_EXPANDIBLE), params).mappings().all()
         ultimas = text(ctes + "SELECT ID FROM Reactivaciones WHERE NUMERO = 'reincidente' ORDER BY FECHA")
         assert db.execute(ultimas.bindparams(AGENCIA_EXPANDIBLE), params).scalars().all() == [1, 11]
+        cambios = text(ctes + "SELECT ID FROM Cambios WHERE NUMEROCUENTA = 'reincidente'")
+        assert 13 not in db.execute(cambios.bindparams(AGENCIA_EXPANDIBLE), params).scalars().all()
 
-    assert [(f["CODIGOTIPOCUENTA"], f["cantidad_cuentas"], f["cantidad_reactivaciones"])
-            for f in filas] == [("P", 1, 1), ("V", 2, 3)]
+    assert [(f["CODIGOTIPOCUENTA"], f["cantidad_cuentas"]) for f in filas] == [("P", 1), ("V", 2)]
     assert [f["total_recaudado"] for f in filas] == [None, 12.75]
 
 
@@ -217,7 +231,7 @@ def test_detalle_compila_filtros_de_personal_antes_de_ordenar_y_paginar(sin_pagi
             return []
 
     db = Sesion()
-    SqlControlCuentasActivasRepository(db).obtener_detalle(
+    SqlControlCuentasReactivadasRepository(db).obtener_detalle(
         [2, 17], date(2026, 11, 1), date(2026, 11, 24),
         cargos=["CAPTADOR"], asesores=["ANA"], desplazamiento=25, tamano_pagina=25,
         codigo_tipo_cuenta="002",

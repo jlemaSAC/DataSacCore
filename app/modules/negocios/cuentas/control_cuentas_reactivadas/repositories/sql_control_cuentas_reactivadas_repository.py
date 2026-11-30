@@ -10,15 +10,23 @@ from ...sql_cuentas import (
 )
 
 
+# LEAD solo necesita el tramo desde el primer candidato y el historial posterior,
+# incluso si el siguiente cambio tiene una fecha de negocio fuera del período.
 _REACTIVACIONES = f"""
-    WITH CuentasCandidatas AS (
-        SELECT DISTINCT H.NUMEROCUENTA
+    WITH PrimerCambioCandidato AS (
+        SELECT H.NUMEROCUENTA, MIN(H.FECHAPROCESO) AS proceso_desde
         FROM AHORROS.CUENTAESTADO_HISTORICO AS H
-        INNER JOIN AHORROS.CUENTA AS C ON C.NUMERO = H.NUMEROCUENTA
+        WHERE H.CODIGOESTADOCAMBIO = N'I'
+          AND H.FECHA >= :fecha_inicio AND H.FECHA < :fecha_hasta_exclusiva
+        GROUP BY H.NUMEROCUENTA
+    ),
+    CuentasCandidatas AS (
+        SELECT C.NUMERO, C.CODIGOESTADO, C.IDAGENCIA, C.CODIGOTIPOCUENTA,
+               C.CODIGOUSUARIOOFICIAL, P.proceso_desde
+        FROM PrimerCambioCandidato AS P
+        INNER JOIN AHORROS.CUENTA AS C ON C.NUMERO = P.NUMEROCUENTA
         {{fuente_cargo}}
         WHERE C.IDAGENCIA IN :ids_agencia
-          AND H.CODIGOESTADOCAMBIO = N'I'
-          AND H.FECHA >= :fecha_inicio AND H.FECHA < :fecha_hasta_exclusiva
           {{filtros_seleccion}}
     ),
     Cambios AS (
@@ -26,9 +34,9 @@ _REACTIVACIONES = f"""
                H.CODIGOESTADOCAMBIO AS estado_anterior,
                {ESTADO_RESULTANTE} AS estado_resultante,
                ACTUAL.IDAGENCIA, ACTUAL.CODIGOTIPOCUENTA, ACTUAL.CODIGOUSUARIOOFICIAL
-        FROM AHORROS.CUENTAESTADO_HISTORICO AS H
-        INNER JOIN CuentasCandidatas AS CC ON CC.NUMEROCUENTA = H.NUMEROCUENTA
-        INNER JOIN AHORROS.CUENTA AS ACTUAL ON ACTUAL.NUMERO = H.NUMEROCUENTA
+        FROM CuentasCandidatas AS ACTUAL
+        INNER JOIN AHORROS.CUENTAESTADO_HISTORICO AS H
+            ON H.NUMEROCUENTA = ACTUAL.NUMERO AND H.FECHAPROCESO >= ACTUAL.proceso_desde
     ),
     ReactivacionesOrdenadas AS (
         SELECT ID, NUMEROCUENTA AS NUMERO, FECHA, FECHAPROCESO, CODIGOUSUARIO,
@@ -42,7 +50,8 @@ _REACTIVACIONES = f"""
           AND FECHA >= :fecha_inicio AND FECHA < :fecha_hasta_exclusiva
     ),
     Reactivaciones AS (
-        SELECT *
+        SELECT ID, NUMERO, FECHA, FECHAPROCESO, CODIGOUSUARIO,
+               IDAGENCIA, CODIGOTIPOCUENTA, CODIGOUSUARIOOFICIAL
         FROM ReactivacionesOrdenadas
         WHERE orden = 1
     )
@@ -79,7 +88,6 @@ _AGRUPADOS = _REACTIVACIONES.format(fuente_cargo="", filtros_seleccion="") + f""
     , Agrupados AS (
         SELECT C.IDAGENCIA, C.CODIGOTIPOCUENTA, C.CODIGOUSUARIOOFICIAL,
                COUNT_BIG(DISTINCT C.NUMERO) AS cantidad_cuentas,
-               COUNT_BIG(*) AS cantidad_reactivaciones,
                SUM({_VALOR_REACTIVACION}) AS total_recaudado
         FROM Reactivaciones AS C
         {_MOVIMIENTO_REACTIVACION}
@@ -91,13 +99,29 @@ _RESUMEN = _AGRUPADOS + f"""
     SELECT X.IDAGENCIA AS id_agencia, A.NOMBRE AS agencia,
            X.CODIGOTIPOCUENTA AS codigo_tipo_cuenta, TC.NOMBRE AS tipo_cuenta,
            X.CODIGOUSUARIOOFICIAL AS codigo_asesor, U.NOMBRE AS asesor,
-           {NOMBRE_CARGO} AS cargo, X.cantidad_cuentas, X.cantidad_reactivaciones,
+           {NOMBRE_CARGO} AS cargo, X.cantidad_cuentas,
            X.total_recaudado
     FROM Agrupados AS X
     INNER JOIN GENERAL.AGENCIA AS A ON A.ID = X.IDAGENCIA
     INNER JOIN AHORROS.TIPO_CUENTA AS TC ON TC.CODIGO = X.CODIGOTIPOCUENTA
     INNER JOIN SEGURIDAD.USUARIO AS U ON U.USUARIO = X.CODIGOUSUARIOOFICIAL
     {CARGO_OFICIAL.format(usuario="X.CODIGOUSUARIOOFICIAL")}
+"""
+
+_JEFES_AGENCIA = """
+    SELECT A.ID AS id_agencia, J.cargo_jefe_agencia, J.nombre_jefe_agencia
+    FROM GENERAL.AGENCIA AS A
+    CROSS APPLY (
+        SELECT TOP (1) Cargo.NOMBRE AS cargo_jefe_agencia, U.NOMBRE AS nombre_jefe_agencia
+        FROM SEGURIDAD.USUARIO AS U
+        INNER JOIN NOMINA.EMPLEADO_USUARIO AS EU ON EU.CODIGOUSUARIO = U.USUARIO
+        INNER JOIN NOMINA.EMPLEADO AS E ON E.ID = EU.IDEMPLEADO
+        INNER JOIN NOMINA.CARGO AS Cargo ON Cargo.ID = E.IDCARGO
+        WHERE U.IDAGENCIA = A.ID AND U.ACTIVO = 1 AND Cargo.ACTIVO = 1
+          AND UPPER(Cargo.NOMBRE) = N'JEFE DE AGENCIA'
+        ORDER BY E.FECHAPROCESO DESC, U.NOMBRE, U.USUARIO, E.ID DESC
+    ) AS J
+    WHERE A.ID IN :ids_agencia
 """
 
 _PAGINACION = """
@@ -115,13 +139,12 @@ _DETALLE = _REACTIVACIONES + f"""
     SELECT C.ID AS id_reactivacion, C.NUMERO AS numero_cuenta,
            CAST(C.FECHA AS date) AS fecha_reactivacion, T.titular,
            TC.NOMBRE AS tipo_cuenta, A.NOMBRE AS agencia,
-           U.NOMBRE AS asesor, {NOMBRE_CARGO} AS cargo, TR.NOMBRE AS transaccion,
+           U.NOMBRE AS asesor, TR.NOMBRE AS transaccion,
            {_VALOR_REACTIVACION} AS valor_transaccion
     FROM EventosSeleccionados AS C
     INNER JOIN GENERAL.AGENCIA AS A ON A.ID = C.IDAGENCIA
     INNER JOIN AHORROS.TIPO_CUENTA AS TC ON TC.CODIGO = C.CODIGOTIPOCUENTA
     INNER JOIN SEGURIDAD.USUARIO AS U ON U.USUARIO = C.CODIGOUSUARIOOFICIAL
-    {CARGO_OFICIAL.format(usuario="C.CODIGOUSUARIOOFICIAL")}
     {TITULAR_PRINCIPAL}
     {_MOVIMIENTO_REACTIVACION}
     LEFT JOIN FINANCIERO.TRANSACCION AS TR ON TR.ID = Mov.IDTRANSACCION
@@ -129,7 +152,7 @@ _DETALLE = _REACTIVACIONES + f"""
 """
 
 
-class SqlControlCuentasActivasRepository:
+class SqlControlCuentasReactivadasRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
 
@@ -140,6 +163,12 @@ class SqlControlCuentasActivasRepository:
         return list(self.db.execute(
             consulta, self._parametros(ids_agencia, fecha_inicio, fecha_fin),
         ).mappings().all())
+
+    def obtener_jefes_agencia(self, ids_agencia: list[int]) -> list[RowMapping]:
+        if not ids_agencia:
+            return []
+        consulta = text(_JEFES_AGENCIA).bindparams(AGENCIA_EXPANDIBLE)
+        return list(self.db.execute(consulta, {"ids_agencia": ids_agencia}).mappings().all())
 
     def obtener_detalle(
         self, ids_agencia: list[int], fecha_inicio: date, fecha_fin: date, *,

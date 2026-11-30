@@ -31,29 +31,28 @@ class DetalleCuentasReactivadasRequest(ConsultaCuentasReactivadas):
 
 class IndicadoresReactivaciones(BaseModel):
     cantidad_cuentas: int
-    cantidad_reactivaciones: int
     total_recaudado: Decimal | None = None
 
 
-class ResumenReactivaciones(IndicadoresReactivaciones):
+class JefeAgenciaReactivaciones(BaseModel):
+    id_agencia: int
+    cargo_jefe_agencia: str
+    nombre_jefe_agencia: str
+
+
+class DesgloseReactivaciones(IndicadoresReactivaciones):
     id_agencia: int
     agencia: str
     codigo_tipo_cuenta: str
     tipo_cuenta: str
-    cargo_jefe_agencia: str | None = None
-    nombre_jefe_agencia: str | None = None
-
-
-class DesgloseReactivaciones(ResumenReactivaciones):
     cargo: str
     codigo_asesor: str
     asesor: str
 
 
 class ConsultaCuentasReactivadasResponse(BaseModel):
-    resumen: list[ResumenReactivaciones]
+    jefes_agencia: list[JefeAgenciaReactivaciones]
     desglose: list[DesgloseReactivaciones]
-    total: IndicadoresReactivaciones
 
 
 class ReactivacionDetalle(BaseModel):
@@ -64,7 +63,6 @@ class ReactivacionDetalle(BaseModel):
     tipo_cuenta: str
     agencia: str
     asesor: str
-    cargo: str
     transaccion: str | None
     valor_transaccion: Decimal | None
 
