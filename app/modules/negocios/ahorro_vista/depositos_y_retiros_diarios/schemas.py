@@ -24,11 +24,13 @@ class TransaccionAhorroVistaDia(BaseModel):
     tipo_transaccion: str
     valor: float = Field(gt=0, description="Importe positivo agrupado por tipo y sentido dentro del día.")
     es_debito: bool = Field(description="true: salida de la cuenta; false: crédito o entrada.")
+    es_interes_acreditado: bool = Field(default=False, description="Identifica el tipo 35 de acreditación de intereses.")
 
 
 class DepositosYRetirosDia(BaseModel):
-    depositos: float = Field(default=0, ge=0, description="Suma de variaciones positivas por operación y cuenta.")
-    retiros: float = Field(default=0, ge=0, description="Magnitud de las variaciones negativas por operación y cuenta.")
+    depositos: float = Field(default=0, ge=0, description="Variaciones positivas distintas de la acreditación de intereses.")
+    retiros: float = Field(default=0, ge=0, description="Variaciones negativas distintas de la acreditación de intereses, en valor absoluto.")
+    intereses_acreditados: float = Field(default=0, description="Créditos menos débitos de acreditación de intereses.")
     transacciones: list[TransaccionAhorroVistaDia] = Field(default_factory=list)
 
 

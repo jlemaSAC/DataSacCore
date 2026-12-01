@@ -44,7 +44,7 @@ class RedisDepositosYRetirosDiariosCache:
 
     @staticmethod
     def _clave(dia: date, id_agencia: int, corte: date, cierre: datetime) -> str:
-        return f"ahorro-vista:diario:v1:{id_agencia}:{dia:%Y%m%d}:{corte:%Y%m%d}:{cierre.isoformat()}"
+        return f"ahorro-vista:diario:v2:{id_agencia}:{dia:%Y%m%d}:{corte:%Y%m%d}:{cierre.isoformat()}"
 
     def obtener(
         self, dias: Sequence[date], id_agencia: int, corte: date, cierre: datetime,

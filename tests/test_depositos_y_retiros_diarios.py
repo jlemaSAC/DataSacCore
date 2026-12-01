@@ -75,7 +75,7 @@ class Fuente:
         return "MATRIZ" if id_agencia == 2 else None
 
 
-def test_pivota_dos_montos_por_dia_sin_acumular_y_completa_ceros():
+def test_pivota_montos_por_dia_sin_acumular_y_completa_ceros():
     fuente = Fuente([
         fila(), fila(depositos=Decimal("0.20"), retiros=Decimal("0.10")),
         fila(fecha=datetime(2026, 11, 6), depositos=Decimal("30.30"), retiros=0),
@@ -83,13 +83,13 @@ def test_pivota_dos_montos_por_dia_sin_acumular_y_completa_ceros():
     respuesta = DepositosYRetirosDiariosService(fuente, fuente).obtener(request(), auth())
     assert respuesta.dias == [date(2026, 11, d) for d in range(1, 7)]
     assert [v.model_dump() for v in respuesta.filas[0].valores] == [
-        {"depositos": 100.3, "retiros": 20.3, "transacciones": [
-            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 100.3, "es_debito": False},
-            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 20.3, "es_debito": True},
+        {"depositos": 100.3, "retiros": 20.3, "intereses_acreditados": 0, "transacciones": [
+            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 100.3, "es_debito": False, "es_interes_acreditado": False},
+            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 20.3, "es_debito": True, "es_interes_acreditado": False},
         ]},
-        *[{"depositos": 0, "retiros": 0, "transacciones": []} for _ in range(4)],
-        {"depositos": 30.3, "retiros": 0, "transacciones": [
-            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 30.3, "es_debito": False},
+        *[{"depositos": 0, "retiros": 0, "intereses_acreditados": 0, "transacciones": []} for _ in range(4)],
+        {"depositos": 30.3, "retiros": 0, "intereses_acreditados": 0, "transacciones": [
+            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 30.3, "es_debito": False, "es_interes_acreditado": False},
         ]},
     ]
     assert fuente.calls == [{
@@ -177,9 +177,10 @@ def test_endpoint_bearer_contrato_y_sin_dialogo_de_operaciones():
         dia = data["filas"][0]["valores"][0]
         assert dia["depositos"] == 100.1
         assert dia["retiros"] == 20.2
+        assert dia["intereses_acreditados"] == 0
         assert dia["transacciones"] == [
-            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 100.1, "es_debito": False},
-            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 20.2, "es_debito": True},
+            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 100.1, "es_debito": False, "es_interes_acreditado": False},
+            {"id_transaccion": 7, "tipo_transaccion": "TRANSFERENCIAS ENTRE CUENTAS", "valor": 20.2, "es_debito": True, "es_interes_acreditado": False},
         ]
         assert data["filas"][0]["codigo_producto"] == "002"
         assert "cargo" not in data["filas"][0]
@@ -269,19 +270,29 @@ class LibroSqlite:
             CREATE TABLE FINANCIERO.MOVIMIENTO_TRANSACCION_DETALLE (ID int, IDMOVIMIENTOTRANSACCION int, DEBITO int, VALOR numeric);
             CREATE TABLE FINANCIERO.MOVIMIENTO_TRANSACCION_REVERSO (IDMOVIMIENTO int, IDMOVIMIENTOREVERSO int);
             CREATE TABLE AHORROS.CUENTA_MOVIMIENTOTRANSACCIONDETALLE (IDMOVIMIENTOTRANSACCIONDETALLE int, NUMEROCUENTA text);
+            CREATE TABLE AHORROS.CUENTA_ITEMSALDO_MOVIMIENTOTRANSACCIONDETALLE (IDMOVIMIENTOTRANSACCIONDETALLE int, IDCUENTAITEMSALDO text, VALOR numeric);
+            CREATE TABLE AHORROS.CUENTA_ITEMSALDO (ID text, NUMEROCUENTA text, IDITEM int);
+            CREATE TABLE AHORROS.ITEMSALDO (ID int, SUMASALDO int);
             CREATE TABLE AHORROS.CUENTA (NUMERO text, IDAGENCIA int, CODIGOUSUARIOOFICIAL text, CODIGOTIPOCUENTA text);
             CREATE TABLE AHORROS.TIPO_CUENTA (CODIGO text, NOMBRE text, ESPROGRAMADO int);
             CREATE TABLE GENERAL.AGENCIA (ID int, NOMBRE text);
             CREATE TABLE SEGURIDAD.USUARIO (USUARIO text, NOMBRE text);
             INSERT INTO AHORROS.TIPO_CUENTA VALUES ('001','Aportación',0),('002','Vista',0),('004','Programado',1),('005','Básica',0);
             INSERT INTO AHORROS.CUENTA VALUES ('vista',2,'ana','002'),('basica',2,'ana','005'),('otra',17,'ana','002'),('programada',2,'ana','004'),('aporte',2,'ana','001');
+            INSERT INTO AHORROS.ITEMSALDO VALUES (37,1),(41,0);
+            INSERT INTO AHORROS.CUENTA_ITEMSALDO
+                SELECT C.NUMERO || ':' || I.ID, C.NUMERO, I.ID
+                FROM AHORROS.CUENTA AS C CROSS JOIN AHORROS.ITEMSALDO AS I;
             INSERT INTO GENERAL.AGENCIA VALUES (2,'MATRIZ'),(17,'SUR');
             INSERT INTO SEGURIDAD.USUARIO VALUES ('ana','Ana');
-            INSERT INTO FINANCIERO.TRANSACCION VALUES (2,'DEPOSITO'),(3,'RETIRO'),(7,'TRANSFERENCIAS ENTRE CUENTAS');
+            INSERT INTO FINANCIERO.TRANSACCION VALUES (2,'DEPOSITO'),(3,'RETIRO'),(7,'TRANSFERENCIAS ENTRE CUENTAS'),(35,'ACREDITA INTERÉS AHORROS');
         """)
         self.next_id = 1
 
-    def movimiento(self, tipo=2, dia="2026-11-01", debito=0, valor=10, cuenta="vista", id_movimiento=None):
+    def movimiento(
+        self, tipo=2, dia="2026-11-01", debito=0, valor=10, cuenta="vista", id_movimiento=None,
+        items=None,
+    ):
         id_detalle = self.next_id
         self.next_id += 1
         id_movimiento = id_movimiento or id_detalle
@@ -289,6 +300,10 @@ class LibroSqlite:
             self.connection.execute("INSERT INTO FINANCIERO.MOVIMIENTO_TRANSACCION VALUES (?,?,?)", (id_movimiento, tipo, dia))
         self.connection.execute("INSERT INTO FINANCIERO.MOVIMIENTO_TRANSACCION_DETALLE VALUES (?,?,?,?)", (id_detalle, id_movimiento, debito, valor))
         self.connection.execute("INSERT INTO AHORROS.CUENTA_MOVIMIENTOTRANSACCIONDETALLE VALUES (?,?)", (id_detalle, cuenta))
+        self.connection.executemany(
+            "INSERT INTO AHORROS.CUENTA_ITEMSALDO_MOVIMIENTOTRANSACCIONDETALLE VALUES (?,?,?)",
+            [(id_detalle, f"{cuenta}:{item}", monto) for item, monto in ([(37, valor)] if items is None else items)],
+        )
         return id_movimiento
 
     def execute(self, statement, params):
@@ -466,6 +481,22 @@ def test_sql_no_compensa_operaciones_distintas_del_mismo_dia(libro):
     filas = consultar(libro)
     assert sum(f["depositos"] for f in filas) == 100
     assert sum(f["retiros"] for f in filas) == 100
+
+
+def test_acreditacion_usa_solo_items_de_saldo_y_separa_intereses_de_depositos(libro):
+    libro.movimiento(tipo=2, valor=100)
+    acreditacion = libro.movimiento(tipo=35, valor=3075, items=[(37, 3070.29), (41, 4.71)])
+    libro.movimiento(tipo=35, debito=1, valor=3075, id_movimiento=acreditacion, items=[(41, 3075)])
+    libro.movimiento(tipo=35, debito=1, valor=1, items=[(37, 1)])
+    libro.movimiento(tipo=45, valor=50, items=[(41, 50)])
+    fuente = Fuente(consultar(libro))
+    respuesta = DepositosYRetirosDiariosService(fuente, fuente).obtener(request(), auth())
+    dia = respuesta.filas[0].valores[0]
+
+    assert (dia.depositos, dia.retiros, dia.intereses_acreditados) == (100, 0, 3069.29)
+    assert [(t.id_transaccion, t.es_debito, t.es_interes_acreditado, t.valor) for t in dia.transacciones] == [
+        (2, False, False, 100), (35, False, True, 3070.29), (35, True, True, 1),
+    ]
 
 
 def test_sql_transferencia_no_compensa_cuentas_distintas_de_la_misma_operacion(libro):

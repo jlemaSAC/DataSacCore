@@ -220,7 +220,10 @@ def test_sql_corte_temporal_mismo_universo_y_filtro_temprano(en_linea, id_agenci
     )
     sql, params = db.calls[1]
     assert resultado.fecha == fecha
-    assert sql.count("FOR SYSTEM_TIME AS OF :cierre") == (0 if en_linea else 4)
+    assert sql.count("FOR SYSTEM_TIME AS OF :cierre") == (0 if en_linea else 3)
+    assert sql.count("FROM AHORROS.CUENTA_ITEMSALDO") == 1
+    assert "SUM(CI.SALDO) OVER (PARTITION BY CU.NUMERO)" in sql
+    assert "MAX(T.TASA)" in sql
     assert "TC.ESPROGRAMADO = :es_programado" in sql
     assert "IN (N'A', N'I', N'B')" in sql
     assert "CU.CODIGOTIPOCUENTA <> N'001'" in sql
@@ -275,5 +278,30 @@ def test_endpoint_admite_programados_y_conserva_false_por_defecto(es_programado)
         assert client.post(URL, json=body | {"es_programado": es_programado}).status_code == 200
         assert len(fuente.calls) == 2
         assert all(c["es_programado"] is es_programado for c in fuente.calls)
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("es_programado", [False, True])
+def test_endpoint_compacto_envia_los_mismos_cortes_sin_campos_derivados(es_programado):
+    fuente = Fuente()
+    app.dependency_overrides[get_current_auth_context] = auth
+    app.dependency_overrides[get_evaluacion_cuentas_ahorro_vista_service] = (
+        lambda: EvaluacionCuentasAhorroVistaService(fuente, fuente)
+    )
+    try:
+        client = TestClient(app)
+        body = request(es_programado=es_programado).model_dump(mode="json")
+        completa = client.post(URL, json=body)
+        compacta = client.post(URL, params={"compacto": "true"}, json=body)
+        assert completa.status_code == compacta.status_code == 200
+        datos = completa.json()
+        assert datos.pop("faltantes_en_cierre_mes_anterior") == ["ana::2::005"]
+        assert datos.pop("faltantes_en_actual") == ["saliente::2::002"]
+        for fila_completa in datos["comparacion"]:
+            del fila_completa["Clave"], fila_completa["DiferenciasCierreMesAnterior"]
+        assert compacta.json() == datos
+        assert len(compacta.content) < len(completa.content)
+        assert all(corte["es_programado"] is es_programado for corte in fuente.calls)
     finally:
         app.dependency_overrides.clear()

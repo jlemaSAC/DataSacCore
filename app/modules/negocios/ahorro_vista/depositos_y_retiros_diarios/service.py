@@ -27,6 +27,8 @@ from app.modules.negocios.cartera_de_credito.situacion_crediticia_asesores.repos
     SqlSituacionCrediticiaAsesoresRepository,
 )
 
+TIPO_ACREDITACION_INTERESES = 35
+
 
 class DepositosYRetirosDiariosService:
     def __init__(
@@ -96,13 +98,24 @@ class DepositosYRetirosDiariosService:
         for clave, fila in grupos.items():
             fila.valores = [
                 DepositosYRetirosDia(
-                    depositos=float(sum((m for (_, debito), m in dia.items() if not debito), Decimal(0))),
-                    retiros=float(sum((m for (_, debito), m in dia.items() if debito), Decimal(0))),
+                    depositos=float(sum(
+                        monto for (tipo, debito), monto in dia.items()
+                        if tipo != TIPO_ACREDITACION_INTERESES and not debito
+                    )),
+                    retiros=float(sum(
+                        monto for (tipo, debito), monto in dia.items()
+                        if tipo != TIPO_ACREDITACION_INTERESES and debito
+                    )),
+                    intereses_acreditados=float(sum(
+                        -monto if debito else monto for (tipo, debito), monto in dia.items()
+                        if tipo == TIPO_ACREDITACION_INTERESES
+                    )),
                     transacciones=[
                         TransaccionAhorroVistaDia(
                             id_transaccion=id_transaccion,
                             tipo_transaccion=nombres_transacciones[id_transaccion],
                             es_debito=es_debito, valor=float(monto.quantize(Decimal("0.01"))),
+                            es_interes_acreditado=id_transaccion == TIPO_ACREDITACION_INTERESES,
                         )
                         for (id_transaccion, es_debito), monto in sorted(dia.items())
                     ],

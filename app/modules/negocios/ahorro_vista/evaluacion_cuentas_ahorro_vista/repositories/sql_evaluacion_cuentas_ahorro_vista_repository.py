@@ -45,8 +45,8 @@ class SqlEvaluacionCuentasAhorroVistaRepository:
         temporal = "" if en_linea else "FOR SYSTEM_TIME AS OF :cierre"
         filtro_agencia = "AND CU.IDAGENCIA = :id_agencia" if id_agencia else ""
         cargo_oficial = CARGO_OFICIAL.format(usuario="X.codigo_usuario")
-        # Solo se interpolan cláusulas constantes. Agregar por cuenta antes de
-        # unir tasas evita multiplicar saldos y conteos por los ítems y rangos.
+        # Solo se interpolan cláusulas constantes. El saldo de la cuenta se calcula
+        # antes de unir tasas y se conserva una sola fila por cuenta al agregarlas.
         filas = self.db.execute(text(f"""
             WITH Cuentas AS (
                 SELECT CU.NUMERO, CU.IDAGENCIA, CU.CODIGOUSUARIOOFICIAL,
@@ -63,30 +63,27 @@ class SqlEvaluacionCuentasAhorroVistaRepository:
                     INNER JOIN SUJETO.PERSONA AS P ON P.ID = CL.IDPERSONA
                     WHERE CC.NUMEROCUENTA = CU.NUMERO AND CC.PRINCIPAL = 1
                   )
-            ), Saldos AS (
-                SELECT CI.NUMEROCUENTA, SUM(CI.SALDO) AS saldo
+            ), ItemsConSaldo AS (
+                SELECT CU.NUMERO, CU.IDAGENCIA, CU.CODIGOUSUARIOOFICIAL, CU.CODIGOTIPOCUENTA,
+                    CI.IDITEM, SUM(CI.SALDO) OVER (PARTITION BY CU.NUMERO) AS saldo
                 FROM AHORROS.CUENTA_ITEMSALDO {temporal} AS CI
                 INNER JOIN Cuentas AS CU ON CU.NUMERO = CI.NUMEROCUENTA
                 INNER JOIN AHORROS.ITEMSALDO AS I ON I.ID = CI.IDITEM AND I.SUMASALDO = 1
-                GROUP BY CI.NUMEROCUENTA
-            ), Tasas AS (
-                SELECT CI.NUMEROCUENTA, MAX(T.TASA) AS tasa
-                FROM AHORROS.CUENTA_ITEMSALDO {temporal} AS CI
-                INNER JOIN Saldos AS S ON S.NUMEROCUENTA = CI.NUMEROCUENTA
-                INNER JOIN AHORROS.ITEMSALDO AS I ON I.ID = CI.IDITEM AND I.SUMASALDO = 1
-                INNER JOIN AHORROS.ITEMSALDO_TASA {temporal} AS T
-                    ON T.IDITEM = CI.IDITEM AND T.ACTIVO = 1
+            ), CuentasConTasa AS (
+                SELECT S.NUMERO, S.IDAGENCIA, S.CODIGOUSUARIOOFICIAL, S.CODIGOTIPOCUENTA,
+                    MAX(S.saldo) AS saldo, MAX(T.TASA) AS tasa
+                FROM ItemsConSaldo AS S
+                LEFT JOIN AHORROS.ITEMSALDO_TASA {temporal} AS T
+                    ON T.IDITEM = S.IDITEM AND T.ACTIVO = 1
                     AND S.saldo >= T.SALDOINICIAL AND S.saldo <= T.SALDOFINAL
-                GROUP BY CI.NUMEROCUENTA
+                GROUP BY S.NUMERO, S.IDAGENCIA, S.CODIGOUSUARIOOFICIAL, S.CODIGOTIPOCUENTA
             ), Agrupados AS (
                 SELECT CU.IDAGENCIA AS id_agencia,
                     COALESCE(NULLIF(LTRIM(RTRIM(CU.CODIGOUSUARIOOFICIAL)), N''), N'SIN USUARIO') AS codigo_usuario,
                     CU.CODIGOTIPOCUENTA AS codigo_producto,
-                    SUM(CONVERT(decimal(18,2), S.saldo)) AS saldo,
-                    COUNT_BIG(*) AS cuentas, SUM(COALESCE(T.tasa, 0)) AS suma_tasas
-                FROM Cuentas AS CU
-                INNER JOIN Saldos AS S ON S.NUMEROCUENTA = CU.NUMERO
-                LEFT JOIN Tasas AS T ON T.NUMEROCUENTA = CU.NUMERO
+                    SUM(CONVERT(decimal(18,2), CU.saldo)) AS saldo,
+                    COUNT_BIG(*) AS cuentas, SUM(COALESCE(CU.tasa, 0)) AS suma_tasas
+                FROM CuentasConTasa AS CU
                 GROUP BY CU.IDAGENCIA,
                     COALESCE(NULLIF(LTRIM(RTRIM(CU.CODIGOUSUARIOOFICIAL)), N''), N'SIN USUARIO'),
                     CU.CODIGOTIPOCUENTA
