@@ -1,6 +1,7 @@
 from datetime import date
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
 from app.modules.negocios.cartera_de_credito.situacion_crediticia_asesores.schemas import (
     SituacionCrediticiaAgenciaGerenteItem,
@@ -42,10 +43,9 @@ class CuentaAhorroVistaValores(CuentaAhorroVistaVariacion):
     )
 
 
-class CuentaAhorroVistaComparacion(BaseModel):
+class CuentaAhorroVistaFila(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    clave: str = Field(alias="Clave", description="Usuario::agencia::tipo de cuenta.")
     codigo_usuario: str = Field(alias="CodigoUsuario")
     cargo_asesor: str = Field(alias="CargoAsesor", description="Cargo del usuario en la nómina actual.")
     id_agencia: int = Field(alias="IdAgencia")
@@ -57,15 +57,41 @@ class CuentaAhorroVistaComparacion(BaseModel):
     agencia_cierre_mes_anterior: str | None = Field(alias="AgenciaCierreMesAnterior")
     valores_actual: CuentaAhorroVistaValores | None = Field(alias="ValoresActual")
     valores_cierre_mes_anterior: CuentaAhorroVistaValores | None = Field(alias="ValoresCierreMesAnterior")
+
+
+class CuentaAhorroVistaComparacion(CuentaAhorroVistaFila):
+    clave: str = Field(alias="Clave", description="Usuario::agencia::tipo de cuenta.")
     diferencias_cierre_mes_anterior: CuentaAhorroVistaVariacion = Field(alias="DiferenciasCierreMesAnterior")
 
 
-class EvaluacionCuentasAhorroVistaResponse(BaseModel):
+class EvaluacionCuentasAhorroVistaCortes(BaseModel):
     fecha_inicio: date
     fecha_fin: date
     fecha_corte_actual: date
     fecha_corte_cierre_mes_anterior: date
-    comparacion: list[CuentaAhorroVistaComparacion]
     agencias_gerentes_oficina: list[SituacionCrediticiaAgenciaGerenteItem]
+
+
+class EvaluacionCuentasAhorroVistaCompactaResponse(EvaluacionCuentasAhorroVistaCortes):
+    comparacion: list[CuentaAhorroVistaFila]
+
+
+class EvaluacionCuentasAhorroVistaResponse(EvaluacionCuentasAhorroVistaCortes):
+    comparacion: list[CuentaAhorroVistaComparacion]
     faltantes_en_cierre_mes_anterior: list[str]
     faltantes_en_actual: list[str]
+
+
+def _formato_de_respuesta(respuesta: object) -> str:
+    if isinstance(respuesta, EvaluacionCuentasAhorroVistaResponse):
+        return "completa"
+    if isinstance(respuesta, dict) and "faltantes_en_actual" in respuesta:
+        return "completa"
+    return "compacta"
+
+
+EvaluacionCuentasAhorroVistaRespuesta = Annotated[
+    Annotated[EvaluacionCuentasAhorroVistaResponse, Tag("completa")]
+    | Annotated[EvaluacionCuentasAhorroVistaCompactaResponse, Tag("compacta")],
+    Discriminator(_formato_de_respuesta),
+]

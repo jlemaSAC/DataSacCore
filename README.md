@@ -154,10 +154,14 @@ tasa configurada. Los cortes cerrados consultan las versiones temporales de
 cuentas, saldos y tasas usando `FECHACIERREVISTA`; los nombres de asesores,
 agencias y productos y los gerentes corresponden al catálogo actual.
 
-Un grupo ausente en un corte tiene valores `null` y aparece en
-`faltantes_en_actual` o `faltantes_en_cierre_mes_anterior`. Un corte disponible
-sin cuentas devuelve una lista vacía; un corte sin cierre disponible devuelve
-`404`. También devuelve `agencias_gerentes_oficina` para el resumen por agencia.
+La WebApp solicita `?compacto=true` para recibir los dos cortes sin
+`Clave`, `DiferenciasCierreMesAnterior` ni las listas de faltantes.
+Por defecto se entrega el contrato completo.
+
+Un grupo ausente en un corte tiene valores `null`. El formato completo incluye su
+clave en `faltantes_en_actual` o `faltantes_en_cierre_mes_anterior`. Un corte disponible
+sin cuentas devuelve una lista vacía. Un corte sin cierre disponible devuelve
+`404`. Ambos formatos incluyen `agencias_gerentes_oficina` para el resumen por agencia.
 
 ## Depósitos y retiros diarios de Ahorro Vista
 

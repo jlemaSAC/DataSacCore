@@ -122,20 +122,24 @@ class SqlDepositosYRetirosDiariosRepository:
     ) -> Sequence[Mapping[str, Any]]:
         temporal = "" if corte.en_linea else "FOR SYSTEM_TIME AS OF :cierre"
         filtro_agencia = "AND CU.IDAGENCIA = :id_agencia" if id_agencia else ""
-        # Compensar detalles solo dentro de la misma operación y cuenta. Así los
-        # movimientos internos no inflan entradas/salidas y dos operaciones reales
-        # del mismo día no se cancelan entre sí.
-        # No se leen saldos, tasas, ítems ni clientes y no se crean tablas temporales.
+        # Compensar cambios de los ítems que forman el saldo dentro de cada
+        # operación y cuenta. El débito al interés pendiente queda fuera y el
+        # abono que lo acredita a Disponible sí incrementa el saldo.
         statement = text(f"""
             WITH MovimientosNetos AS (
                 SELECT MT.IDTRANSACCION AS id_transaccion, CM.NUMEROCUENTA,
                     CAST(MT.FECHASISTEMA AS date) AS fecha,
-                    SUM(CASE WHEN MD.DEBITO = 0 THEN MD.VALOR ELSE -MD.VALOR END) AS variacion
+                    SUM(CASE WHEN MD.DEBITO = 0 THEN IM.VALOR ELSE -IM.VALOR END) AS variacion
                 FROM FINANCIERO.MOVIMIENTO_TRANSACCION AS MT
                 INNER JOIN FINANCIERO.MOVIMIENTO_TRANSACCION_DETALLE AS MD
                     ON MD.IDMOVIMIENTOTRANSACCION = MT.ID
                 INNER JOIN AHORROS.CUENTA_MOVIMIENTOTRANSACCIONDETALLE AS CM
                     ON CM.IDMOVIMIENTOTRANSACCIONDETALLE = MD.ID
+                INNER JOIN AHORROS.CUENTA_ITEMSALDO_MOVIMIENTOTRANSACCIONDETALLE AS IM
+                    ON IM.IDMOVIMIENTOTRANSACCIONDETALLE = MD.ID
+                INNER JOIN AHORROS.CUENTA_ITEMSALDO AS CI
+                    ON CI.ID = IM.IDCUENTAITEMSALDO AND CI.NUMEROCUENTA = CM.NUMEROCUENTA
+                INNER JOIN AHORROS.ITEMSALDO AS I ON I.ID = CI.IDITEM AND I.SUMASALDO = 1
                 WHERE MT.FECHASISTEMA >= :fecha_inicio
                   AND MT.FECHASISTEMA < :hasta_exclusivo
                   AND NOT EXISTS (
@@ -150,7 +154,7 @@ class SqlDepositosYRetirosDiariosRepository:
                     WHERE R.IDMOVIMIENTOREVERSO = MT.ID
                   )
                 GROUP BY MT.ID, MT.IDTRANSACCION, CM.NUMEROCUENTA, CAST(MT.FECHASISTEMA AS date)
-                HAVING SUM(CASE WHEN MD.DEBITO = 0 THEN MD.VALOR ELSE -MD.VALOR END) <> 0
+                HAVING SUM(CASE WHEN MD.DEBITO = 0 THEN IM.VALOR ELSE -IM.VALOR END) <> 0
             ), MovimientosPorCuenta AS (
                 SELECT NUMEROCUENTA, fecha, id_transaccion,
                     SUM(CASE WHEN variacion > 0 THEN variacion ELSE 0 END) AS depositos,

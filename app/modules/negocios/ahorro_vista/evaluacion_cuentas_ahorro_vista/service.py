@@ -10,8 +10,10 @@ from app.modules.negocios.ahorro_vista.evaluacion_cuentas_ahorro_vista.repositor
 )
 from app.modules.negocios.ahorro_vista.evaluacion_cuentas_ahorro_vista.schemas import (
     CuentaAhorroVistaComparacion,
+    CuentaAhorroVistaFila,
     CuentaAhorroVistaValores,
     CuentaAhorroVistaVariacion,
+    EvaluacionCuentasAhorroVistaCompactaResponse,
     EvaluacionCuentasAhorroVistaRequest,
     EvaluacionCuentasAhorroVistaResponse,
 )
@@ -55,7 +57,8 @@ class EvaluacionCuentasAhorroVistaService:
 
     def obtener(
         self, body: EvaluacionCuentasAhorroVistaRequest, auth: AuthContext,
-    ) -> EvaluacionCuentasAhorroVistaResponse:
+        *, compacto: bool = False,
+    ) -> EvaluacionCuentasAhorroVistaResponse | EvaluacionCuentasAhorroVistaCompactaResponse:
         fecha_sistema = auth.usuario.fecha_sistema
         if isinstance(fecha_sistema, datetime):
             fecha_sistema = fecha_sistema.date()
@@ -82,14 +85,15 @@ class EvaluacionCuentasAhorroVistaService:
             }
 
         actuales, anteriores = indice(actual.filas), indice(cierre.filas)
-        comparacion = []
+        comparacion: list[CuentaAhorroVistaComparacion] = []
+        filas_compactas: list[CuentaAhorroVistaFila] = []
         for codigo, agencia, producto in sorted(actuales.keys() | anteriores.keys()):
             clave = (codigo, agencia, producto)
             fin, anterior = actuales.get(clave), anteriores.get(clave)
             referencia = fin if fin is not None else anterior
             valores_fin, valores_cierre = _valores(fin), _valores(anterior)
-            comparacion.append(CuentaAhorroVistaComparacion(
-                clave=f"{codigo}::{agencia}::{producto}", codigo_usuario=codigo,
+            datos_fila = dict(
+                codigo_usuario=codigo,
                 cargo_asesor=referencia["cargo"],
                 id_agencia=agencia, codigo_producto=producto,
                 producto_ahorro=referencia["producto_ahorro"],
@@ -98,14 +102,27 @@ class EvaluacionCuentasAhorroVistaService:
                 agencia_actual=fin["agencia"] if fin else None,
                 agencia_cierre_mes_anterior=anterior["agencia"] if anterior else None,
                 valores_actual=valores_fin, valores_cierre_mes_anterior=valores_cierre,
+            )
+            if compacto:
+                filas_compactas.append(CuentaAhorroVistaFila(**datos_fila))
+                continue
+            comparacion.append(CuentaAhorroVistaComparacion(
+                **datos_fila,
+                clave=f"{codigo}::{agencia}::{producto}",
                 diferencias_cierre_mes_anterior=_diferencia(valores_fin, valores_cierre),
             ))
-        agencias = sorted({str(f["agencia"]) for f in actual.filas + cierre.filas})
-        return EvaluacionCuentasAhorroVistaResponse(
+        agencias = sorted({str(f["agencia"]) for corte in cortes for f in corte.filas})
+        datos_cortes = dict(
             fecha_inicio=body.fecha_inicio, fecha_fin=body.fecha_fin,
             fecha_corte_actual=actual.fecha, fecha_corte_cierre_mes_anterior=cierre.fecha,
-            comparacion=comparacion,
             agencias_gerentes_oficina=self.catalogo.obtener_gerentes_oficina(agencias),
+        )
+        if compacto:
+            return EvaluacionCuentasAhorroVistaCompactaResponse(
+                **datos_cortes, comparacion=filas_compactas,
+            )
+        return EvaluacionCuentasAhorroVistaResponse(
+            **datos_cortes, comparacion=comparacion,
             faltantes_en_cierre_mes_anterior=[
                 f"{c}::{a}::{p}" for c, a, p in sorted(actuales.keys() - anteriores.keys())
             ],
