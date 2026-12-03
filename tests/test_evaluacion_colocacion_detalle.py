@@ -1,4 +1,5 @@
 from datetime import date
+from unittest.mock import Mock, call
 
 import pytest
 from pydantic import ValidationError
@@ -8,7 +9,10 @@ from app.modules.analytic.colocacion.colocacion_historico.domain import (
     ResultadoDetalleColocacion,
 )
 from app.modules.auth.schemas import AuthContext, UsuarioTokenPayload
-from app.modules.negocios.colocacion.resumen.schemas import InputDetalleResumenColocacion
+from app.modules.negocios.colocacion.resumen.schemas import (
+    InputDetalleResumenColocacion,
+    InputResumenColocacion,
+)
 from app.modules.negocios.colocacion.resumen.service import ResumenColocacionService
 
 
@@ -79,3 +83,23 @@ def test_detalle_propaga_condiciones_normalizadas_al_hecho_historico() -> None:
 def test_detalle_rechaza_condiciones_vacias() -> None:
     with pytest.raises(ValidationError, match="condiciones no puede contener nombres vacíos"):
         _input(condiciones=["   "])
+
+
+def test_evaluacion_consulta_una_vez_los_periodos_anteriores_identicos() -> None:
+    historico = Mock()
+    historico.obtener_agrupaciones_resumen_por_rango.return_value = {}
+    inicio, fin = date(2026, 8, 1), date(2026, 8, 31)
+    anterior_inicio, anterior_fin = date(2026, 7, 1), date(2026, 7, 31)
+    servicio = ResumenColocacionService(historico)
+
+    respuesta = servicio.obtener_resumen(
+        InputResumenColocacion(agencias=["MATRIZ"], fecha_inicio=inicio, fecha_fin=fin),
+        _auth_context(),
+    )
+
+    assert historico.obtener_agrupaciones_resumen_por_rango.call_args_list == [
+        call(inicio, fin, fin, ["MATRIZ"]),
+        call(anterior_inicio, anterior_fin, fin, ["MATRIZ"]),
+    ]
+    assert respuesta.fecha_fin_periodo_anterior == anterior_fin
+    assert respuesta.fecha_fin_mismo_rango_mes_anterior == anterior_fin

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.models.colocacion.prestamo_model import Prestamo
@@ -38,27 +38,15 @@ class SqlColocacionDiariaAsesoresRepository:
         id_agencia: int,
         fecha: date,
     ) -> ColocacionDiariaData | None:
-        nombre_agencia = (
-            self.db.query(Agencia.nombre)
-            .filter(Agencia.id == id_agencia)
-            .scalar()
-        )
-        if not nombre_agencia:
-            return None
-
-        asesores = (
-            self.db.query(
-                Usuario.usuario.label("codigo_usuario"),
-                Usuario.nombre.label("asesor"),
-            )
-            .select_from(Usuario)
-            .join(EmpleadoUsuario, EmpleadoUsuario.codigo_usuario == Usuario.usuario)
+        empleado_activo = (
+            select(1)
+            .select_from(EmpleadoUsuario)
             .join(Empleado, Empleado.id == EmpleadoUsuario.id_empleado)
-            .filter(Usuario.id_agencia == id_agencia)
-            .filter(Usuario.activo, Usuario.puede_ingresar_sistema)
-            .filter(Empleado.codigo_estado_empleado == "A")
-            .distinct()
-            .subquery()
+            .where(
+                EmpleadoUsuario.codigo_usuario == Usuario.usuario,
+                Empleado.codigo_estado_empleado == "A",
+            )
+            .exists()
         )
         fecha_ayer = fecha - timedelta(days=1)
         operaciones_hoy = func.sum(
@@ -73,28 +61,42 @@ class SqlColocacionDiariaAsesoresRepository:
         monto_ayer = func.sum(
             case((Prestamo.fecha_adjudicacion < fecha, Prestamo.deuda_inicial), else_=0)
         )
-        filas = (
-            self.db.query(
-                asesores.c.codigo_usuario,
-                asesores.c.asesor,
-                func.coalesce(operaciones_hoy, 0).label("operaciones_hoy"),
-                func.coalesce(monto_hoy, 0).label("monto_colocado_hoy"),
-                func.coalesce(operaciones_ayer, 0).label("operaciones_ayer"),
-                func.coalesce(monto_ayer, 0).label("monto_colocado_ayer"),
+        colocaciones = (
+            select(
+                Prestamo.id_agencia,
+                Usuario.usuario.label("codigo_usuario"),
+                Usuario.nombre.label("asesor"),
+                operaciones_hoy.label("operaciones_hoy"),
+                monto_hoy.label("monto_colocado_hoy"),
+                operaciones_ayer.label("operaciones_ayer"),
+                monto_ayer.label("monto_colocado_ayer"),
             )
-            .join(Prestamo, Prestamo.codigo_usuario == asesores.c.codigo_usuario)
-            .filter(Prestamo.id_agencia == id_agencia)
-            .filter(
+            .select_from(Prestamo)
+            .join(Usuario, Prestamo.codigo_usuario == Usuario.usuario)
+            .where(
+                Prestamo.id_agencia == id_agencia,
+                Usuario.id_agencia == id_agencia,
+                Usuario.activo,
+                Usuario.puede_ingresar_sistema,
+                empleado_activo,
                 Prestamo.fecha_adjudicacion >= fecha_ayer,
                 Prestamo.fecha_adjudicacion < fecha + timedelta(days=1),
             )
-            .group_by(asesores.c.codigo_usuario, asesores.c.asesor)
-            .order_by(monto_hoy.desc(), asesores.c.asesor.asc())
-            .all()
+            .group_by(Prestamo.id_agencia, Usuario.usuario, Usuario.nombre)
+            .subquery()
         )
+        filas = self.db.execute(
+            select(Agencia.nombre.label("agencia"), colocaciones)
+            .outerjoin(colocaciones, colocaciones.c.id_agencia == Agencia.id)
+            .where(Agencia.id == id_agencia)
+            .order_by(colocaciones.c.monto_colocado_hoy.desc(), colocaciones.c.asesor.asc())
+        ).all()
+        if not filas or not filas[0].agencia:
+            return None
+
         return ColocacionDiariaData(
             id_agencia=int(id_agencia),
-            agencia=str(nombre_agencia).strip(),
+            agencia=str(filas[0].agencia).strip(),
             asesores=[
                 ColocacionAsesorDia(
                     codigo_usuario=str(fila.codigo_usuario),
@@ -105,5 +107,6 @@ class SqlColocacionDiariaAsesoresRepository:
                     monto_colocado_ayer=float(fila.monto_colocado_ayer or 0),
                 )
                 for fila in filas
+                if fila.codigo_usuario is not None
             ],
         )

@@ -340,6 +340,7 @@ class MongoColocacionHistoricoRepository:
             {"$match": filtros},
             {
                 "$project": {
+                    "_id": 0,
                     "numero_operacion": _texto_normalizado("NumeroPrestamo"),
                     "producto": _texto_normalizado("Producto"),
                     "valor": {
@@ -481,7 +482,7 @@ class MongoColocacionHistoricoRepository:
                             }
                         },
                     ],
-                    hint="fecha_corte_1",
+                    hint="fecha_corte_1_estado_prestamo_1",
                     allowDiskUse=True,
                 )
             ),

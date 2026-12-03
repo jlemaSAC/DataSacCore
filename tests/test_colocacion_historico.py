@@ -1,5 +1,6 @@
 import logging
 from datetime import date, datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -176,27 +177,29 @@ class FakeResumenSqlSession:
         ]
 
 
-class FakeDetalleSqlResult:
-    def __init__(self, total: tuple[int, float] | None = None) -> None:
-        self.total = total
-
-    def one(self):
-        assert self.total is not None
-        return self.total
-
-    def __iter__(self):
-        return iter(())
-
-
 class FakeDetalleSqlSession:
     def __init__(self) -> None:
         self.statements = []
 
     def execute(self, statement):
         self.statements.append(statement)
-        if len(self.statements) == 1:
-            return FakeDetalleSqlResult((2, 125.0))
-        return FakeDetalleSqlResult()
+        fila = SimpleNamespace(
+            numero_cliente="1",
+            nombre_cliente="CLIENTE",
+            numero_operacion="123",
+            agencia="MATRIZ",
+            asesor="ASESOR",
+            tipo_condicion="NUEVO",
+            producto="MICROCREDITO",
+            tipo_prestamo="ORDINARIO",
+            segmento="MINORISTA",
+            tasa_nominal=16.0,
+            tasa_real=17.0,
+            monto_colocado=100.0,
+            total_registros=2,
+            total_monto_colocado=125.0,
+        )
+        return SimpleNamespace(all=lambda: [fila])
 
 
 class FakeMongoRepository:
@@ -388,7 +391,8 @@ def test_repositorio_mongo_detalle_calcula_totales_y_limita_en_la_base() -> None
     assert resultado.items == []
 
 
-def test_repositorio_sql_detalle_consulta_totales_y_prefijo_limitado() -> None:
+@pytest.mark.parametrize(("limite", "top", "items"), [(25, 25, 1), (0, 1, 0)])
+def test_repositorio_sql_detalle_consulta_totales_y_prefijo_limitado(limite, top, items) -> None:
     db = FakeDetalleSqlSession()
     repository = SqlColocacionHistoricoRepository(db)  # type: ignore[arg-type]
 
@@ -399,19 +403,20 @@ def test_repositorio_sql_detalle_consulta_totales_y_prefijo_limitado() -> None:
         "agencia",
         "MATRIZ",
         condiciones=["NUEVO"],
-        limite=25,
+        limite=limite,
     )
 
-    sql_items = str(db.statements[1].compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
-    assert len(db.statements) == 2
-    assert "TOP 25" in sql_items
+    assert len(db.statements) == 1
+    sql_items = str(db.statements[0].compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert f"TOP {top} " in sql_items
+    assert "count(*) OVER ()" in sql_items
     assert "ORDER BY" in sql_items
     assert "NUEVO" in sql_items
     assert "RETORNA_TIPOCONDICION_POR_IDPRESTAMO" in sql_items
     assert "N/A" in sql_items
     assert resultado.total_registros == 2
     assert resultado.total_monto_colocado == 125.0
-    assert resultado.items == []
+    assert len(resultado.items) == items
 
 
 def test_servicio_consolida_mongo_sql_y_genera_resumen_dashboard() -> None:

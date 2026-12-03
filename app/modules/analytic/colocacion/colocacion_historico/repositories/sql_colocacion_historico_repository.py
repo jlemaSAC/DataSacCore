@@ -454,37 +454,37 @@ class SqlColocacionHistoricoRepository:
             .distinct()
             .subquery()
         )
-        total_registros, total_monto_colocado = self.db.execute(
-            select(
-                func.count().label("total_registros"),
-                func.coalesce(func.sum(base.c.monto_colocado), 0).label("total_monto_colocado"),
-            )
-        ).one()
+        # Un prefijo vacío aún necesita una fila para leer los totales.
         filas = self.db.execute(
-            select(base)
+            select(
+                base,
+                func.count().over().label("total_registros"),
+                func.coalesce(func.sum(base.c.monto_colocado).over(), 0).label("total_monto_colocado"),
+            )
             .order_by(base.c.numero_operacion, base.c.numero_cliente)
-            .limit(limite)
-        )
+            .limit(limite or 1)
+        ).all()
+        totales = filas[0] if filas else None
         return ResultadoDetalleColocacion(
             items=[
-            DetalleColocacion(
-                numero_cliente=str(row.numero_cliente or "SIN DATOS"),
-                nombre_cliente=str(row.nombre_cliente or "SIN DATOS"),
-                numero_operacion=str(row.numero_operacion or "SIN DATOS"),
-                agencia=str(row.agencia or "SIN DATOS"),
-                asesor=str(row.asesor or "SIN DATOS"),
-                tipo_condicion=str(row.tipo_condicion or "SIN DATOS"),
-                producto=str(row.producto or "SIN DATOS"),
-                tipo_prestamo=str(row.tipo_prestamo or "SIN DATOS"),
-                segmento=str(row.segmento or "SIN DATOS"),
-                tasa_nominal=float(row.tasa_nominal) if row.tasa_nominal is not None else None,
-                tasa_real=float(row.tasa_real) if row.tasa_real is not None else None,
-                monto_colocado=float(row.monto_colocado or 0.0),
-            )
-            for row in filas
+                DetalleColocacion(
+                    numero_cliente=str(row.numero_cliente or "SIN DATOS"),
+                    nombre_cliente=str(row.nombre_cliente or "SIN DATOS"),
+                    numero_operacion=str(row.numero_operacion or "SIN DATOS"),
+                    agencia=str(row.agencia or "SIN DATOS"),
+                    asesor=str(row.asesor or "SIN DATOS"),
+                    tipo_condicion=str(row.tipo_condicion or "SIN DATOS"),
+                    producto=str(row.producto or "SIN DATOS"),
+                    tipo_prestamo=str(row.tipo_prestamo or "SIN DATOS"),
+                    segmento=str(row.segmento or "SIN DATOS"),
+                    tasa_nominal=float(row.tasa_nominal) if row.tasa_nominal is not None else None,
+                    tasa_real=float(row.tasa_real) if row.tasa_real is not None else None,
+                    monto_colocado=float(row.monto_colocado or 0.0),
+                )
+                for row in filas[:limite]
             ],
-            total_registros=int(total_registros or 0),
-            total_monto_colocado=float(total_monto_colocado or 0.0),
+            total_registros=int(totales.total_registros) if totales else 0,
+            total_monto_colocado=float(totales.total_monto_colocado) if totales else 0.0,
         )
 
     def obtener_colocaciones_agrupadas(

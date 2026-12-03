@@ -1,8 +1,11 @@
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy.dialects import mssql
 
 from app.modules.auth.dependencies import get_current_auth_context
 from app.modules.auth.schemas import AuthContext, UsuarioTokenPayload
@@ -12,6 +15,7 @@ from app.modules.negocios.colocacion.diaria_asesores.dependencies import (
 from app.modules.negocios.colocacion.diaria_asesores.repositories.sql_colocacion_diaria_asesores_repository import (
     ColocacionAsesorDia,
     ColocacionDiariaData,
+    SqlColocacionDiariaAsesoresRepository,
 )
 from app.modules.negocios.colocacion.diaria_asesores.service import (
     ColocacionDiariaAsesoresService,
@@ -78,6 +82,28 @@ def test_agencia_inexistente_devuelve_404() -> None:
         service.obtener(id_agencia=88, auth_context=_auth_context())
 
     assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("filas", "esperado"),
+    [
+        ([SimpleNamespace(agencia=" Ambato ", codigo_usuario=None)], ColocacionDiariaData(4, "Ambato", [])),
+        ([], None),
+    ],
+)
+def test_repositorio_distingue_agencia_sin_colocaciones_de_agencia_inexistente(filas, esperado) -> None:
+    db = Mock()
+    db.execute.return_value.all.return_value = filas
+    resultado = SqlColocacionDiariaAsesoresRepository(db).obtener_colocaciones(
+        id_agencia=4, fecha=date(2026, 10, 5),
+    )
+
+    assert resultado == esperado
+    db.execute.assert_called_once()
+    sentencia = db.execute.call_args.args[0]
+    sql = str(sentencia.compile(dialect=mssql.dialect()))
+    assert "LEFT OUTER JOIN" in sql
+    assert "EXISTS" in sql
 
 
 def test_endpoint_expone_resumen_y_asesores_compactados() -> None:
