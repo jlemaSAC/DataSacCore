@@ -47,7 +47,6 @@ class SqlSituacionCrediticiaAsesoresRepository:
                 Usuario.usuario.label("CodigoUsuarioGerente"),
                 Usuario.nombre.label("GerenteOficina"),
                 Cargo.nombre.label("Cargo"),
-                Empleado.fecha_proceso.label("FechaProceso"),
             )
             .select_from(Agencia)
             .join(Usuario, Usuario.id_agencia == Agencia.id)
