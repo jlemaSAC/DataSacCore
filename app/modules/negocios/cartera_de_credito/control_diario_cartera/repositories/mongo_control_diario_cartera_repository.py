@@ -43,18 +43,27 @@ class MongoControlDiarioCarteraRepository:
         *,
         desde: date,
         hasta: date,
+        fechas_base: set[date],
         agencia: str | None,
         filtrar_diferidos: bool | None,
     ) -> CortesControlCartera:
-        rango = {"fecha_corte": {
-            "$gte": desde.strftime("%Y%m%d"), "$lte": hasta.strftime("%Y%m%d"),
+        primera_base = min(fechas_base, default=desde)
+        fechas_contiguas = len(fechas_base) == (desde - primera_base).days
+        inicio_rango = primera_base if fechas_contiguas else desde
+        filtro_fechas: MongoDocument = {"fecha_corte": {
+            "$gte": inicio_rango.strftime("%Y%m%d"), "$lte": hasta.strftime("%Y%m%d"),
         }}
+        if not fechas_contiguas:
+            filtro_fechas = {"$or": [
+                filtro_fechas,
+                {"fecha_corte": {"$in": [fecha.strftime("%Y%m%d") for fecha in sorted(fechas_base)]}},
+            ]}
         # distinct usa el índice de fecha y distingue un corte sin coincidencias de un corte ausente.
         fechas = {
             datetime.strptime(valor, "%Y%m%d").date()
-            for valor in self.historico.distinct("fecha_corte", rango, maxTimeMS=60000)
+            for valor in self.historico.distinct("fecha_corte", filtro_fechas, maxTimeMS=60000)
         }
-        match: MongoDocument = {**rango, "EstadoPrestamo": {"$ne": "CANCELADO"}}
+        match: MongoDocument = {**filtro_fechas, "EstadoPrestamo": {"$ne": "CANCELADO"}}
         if agencia:
             match["Agencia"] = agencia
         filas = list(self.historico.aggregate(
@@ -70,7 +79,11 @@ class MongoControlDiarioCarteraRepository:
             sort=[("as_of", -1)],
         )
         fecha_actual = _fecha_actual(ultimo.get("as_of")) if ultimo else None
-        if fecha_actual and desde <= fecha_actual <= hasta and fecha_actual not in fechas:
+        if (
+            fecha_actual
+            and (desde <= fecha_actual <= hasta or fecha_actual in fechas_base)
+            and fecha_actual not in fechas
+        ):
             match_actual: MongoDocument = {"EstadoPrestamo": {"$ne": "CANCELADO"}}
             if agencia:
                 match_actual["Agencia"] = agencia

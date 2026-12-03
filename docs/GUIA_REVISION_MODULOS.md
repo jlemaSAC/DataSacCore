@@ -21,20 +21,11 @@ Usa esta guía al revisar un reporte o una pantalla de DataSacWebApp y sus endpo
 
 - En una pantalla con pestañas independientes, carga el endpoint correspondiente al abrir cada pestaña. Si se conserva la respuesta al volver, asóciala a los filtros aplicados y evita solicitudes duplicadas mientras la misma consulta esté pendiente.
 - Cuando `Consultar` o `Buscar` aplica filtros comunes, carga la pestaña activa e invalida las respuestas de los filtros anteriores. Evita que una respuesta tardía sobrescriba los datos nuevos.
-- En un reporte de una sola vista, usa el botón de consulta existente. Abrir la ayuda, cambiar columnas o alternar una vista local puede reutilizar los datos que ya están cargados.
+- En un reporte de una sola vista, usa el botón de consulta existente. Reutiliza los datos cargados al cambiar columnas o alternar vistas locales.
 
-## 4. Explicar el reporte en pantalla
+## 4. Verificar y registrar
 
-Cuando la pantalla necesite ayuda, coloca el botón **Guía del reporte** junto a **Consultar** o **Buscar**. El diálogo puede incluir estos elementos.
-
-- Un párrafo breve que diga qué compara o calcula el reporte y qué puede revisar el usuario.
-- Una mini tabla con los mismos términos de la pantalla y unas pocas cifras ilustrativas claramente identificadas. Si una variación o un porcentaje se entiende mejor con un gráfico, incorpora uno pequeño con sus valores visibles.
-- Las fechas tomadas del formulario. Si el reporte calcula un corte de referencia, aplica la misma regla del backend. En Evaluación de asesores, por ejemplo, se compara el último día del mes anterior con la fecha fin seleccionada.
-- Un mensaje breve si falta una fecha o el rango no permite construir el ejemplo. Abrir o cerrar el diálogo no envía el formulario, y al cerrar el foco vuelve al botón.
-
-## 5. Verificar y registrar
-
-- Ejecuta las pruebas Angular de la funcionalidad y la compilación de DataSacWebApp cuando cambie la pantalla. Verifica que el botón correcto dispare cada solicitud, que se distingan carga, error y resultado vacío, y que la tabla o el diálogo se puedan usar en pantallas estrechas.
+- Ejecuta las pruebas Angular de la funcionalidad y la compilación de DataSacWebApp cuando cambie la pantalla. Verifica que el botón correcto dispare cada solicitud, que se distingan carga, error y resultado vacío, y que la tabla se pueda usar en pantallas estrechas.
 - Ejecuta las pruebas de los servicios y endpoints afectados cuando cambie DataSacCore. Si falla una suite completa, contrasta los fallos con la versión base antes de atribuirlos al cambio.
 - Registra qué cambió, con qué casos se compararon las consultas y qué pruebas se ejecutaron. Indica si el rendimiento se midió en tiempo, cantidad de consultas o volumen de datos.
 
@@ -43,7 +34,8 @@ Cuando la pantalla necesite ayuda, coloca el botón **Guía del reporte** junto 
 | Módulo | Decisión y evidencia |
 | --- | --- |
 | Resumen Actual de Negocios | Cartera, Colocación, Recuperación y Depósitos a Plazo cargan al abrir su pestaña. Volver a una pestaña reutiliza su respuesta y `Buscar` aplica los filtros a la pestaña activa. La candidata SQL de Colocación coincidió en cinco casos, pero la original fue más rápida en los cortes diarios consolidados medidos. |
-| Evaluación de asesores | La guía quedó junto a `Consultar`, con un párrafo breve, fechas dinámicas y una mini tabla. Se retiró de la proyección SQL una fecha usada solo para ordenar y se redujo la proyección de MongoDB. Las respuestas completas coincidieron en cinco escenarios del reporte y también en el resumen y detalle de Cartera improductiva. El volumen BSON de los documentos medidos bajó un 20,2 %. |
+| Evaluación de asesores | Se retiró de la proyección SQL una fecha usada solo para ordenar y se redujo la proyección de MongoDB. Las respuestas completas coincidieron en cinco escenarios del reporte y también en el resumen y detalle de Cartera improductiva. El volumen BSON de los documentos medidos bajó un 20,2 %. |
+| Control diario de cartera | La consulta omite fechas intermedias que no participan en la comparación. La respuesta completa coincidió en siete escenarios y la mediana del consolidado para «Mismo día del mes anterior» bajó de 16,3 s a 4,4 s. [Revisión y mediciones](revision_control_diario_cartera.md). |
 
 ## Plantilla para el siguiente módulo
 
@@ -66,9 +58,8 @@ Copia este bloque en la revisión del siguiente reporte.
 - Cambio aplicado y motivo →
 - Consumidores compartidos verificados →
 
-## Guía y verificación
+## Verificación
 
-- Texto introductorio y ejemplo del diálogo, si aplica →
 - Fechas y regla del comparativo →
 - Pruebas, compilación y fallos preexistentes verificados →
 ```

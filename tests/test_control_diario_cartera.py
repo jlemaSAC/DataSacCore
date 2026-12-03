@@ -54,7 +54,10 @@ def test_calcula_deltas_con_dia_anterior_y_cierre_previo_sin_redondeo_binario():
         'saldo_capital': 20.1, 'cartera_improductiva': -2, 'provisiones': 2,
     }
     assert respuesta.filas[0].variaciones[1].saldo_capital == -9.9
-    assert repo.calls == [dict(desde=date(2026, 9, 30), hasta=date(2026, 10, 15), agencia=None, filtrar_diferidos=None)]
+    assert repo.calls == [dict(
+        desde=date(2026, 10, 1), hasta=date(2026, 10, 15), fechas_base={date(2026, 9, 30)},
+        agencia=None, filtrar_diferidos=None,
+    )]
 
 
 def test_no_compara_con_ultimo_corte_disponible_si_falta_dia_intermedio():
@@ -91,17 +94,20 @@ def test_mismo_asesor_en_dos_agencias_no_se_mezcla_y_cargo_es_ultimo_del_rango()
     assert [fila.variaciones[0].saldo_capital for fila in respuesta.filas] == [30, -10]
 
 
-@pytest.mark.parametrize('mes,dias,desde,hasta', [
+@pytest.mark.parametrize('mes,dias,base,hasta', [
     ('2024-02', 29, date(2024, 1, 31), date(2024, 2, 29)),
     ('2025-02', 28, date(2025, 1, 31), date(2025, 2, 28)),
     ('2026-01', 31, date(2025, 12, 31), date(2026, 1, 31)),
 ])
-def test_limites_calendario_y_consulta_unica(mes, dias, desde, hasta):
+def test_limites_calendario_y_consulta_unica(mes, dias, base, hasta):
     repo = FakeRepository()
     respuesta = consultar(repo, f'{mes}-01', hasta, agencia=' MATRIZ ', filtrar_diferidos=False)
     assert len(respuesta.dias) == dias
     assert respuesta.filas == []
-    assert repo.calls == [dict(desde=desde, hasta=hasta, agencia='MATRIZ', filtrar_diferidos=False)]
+    assert repo.calls == [dict(
+        desde=date.fromisoformat(f'{mes}-01'), hasta=hasta, fechas_base={base},
+        agencia='MATRIZ', filtrar_diferidos=False,
+    )]
 
 
 @pytest.mark.parametrize('inicio,fin', [
@@ -117,12 +123,12 @@ def test_rango_invalido_rechazado_antes_de_consultar_mongo(inicio, fin):
     assert repo.calls == []
 
 
-@pytest.mark.parametrize('tipo,esperados,desde', [
-    ('diaria', [20.1, -9.9], date(2026, 9, 30)),
-    ('cierre_mes_anterior', [20.1, 10.2], date(2026, 9, 30)),
-    ('mismo_dia_mes_anterior', [40.2, 20.3], date(2026, 9, 1)),
+@pytest.mark.parametrize('tipo,esperados,fechas_base', [
+    ('diaria', [20.1, -9.9], {date(2026, 9, 30)}),
+    ('cierre_mes_anterior', [20.1, 10.2], {date(2026, 9, 30)}),
+    ('mismo_dia_mes_anterior', [40.2, 20.3], {date(2026, 9, dia) for dia in range(1, 16)}),
 ])
-def test_tres_variaciones_con_los_mismos_filtros(tipo, esperados, desde):
+def test_tres_variaciones_con_los_mismos_filtros(tipo, esperados, fechas_base):
     repo = FakeRepository([
         corte('2026-09-01', '80', provision='4', improductiva='5'),
         corte('2026-09-02', '90', provision='5', improductiva='10'),
@@ -137,7 +143,10 @@ def test_tres_variaciones_con_los_mismos_filtros(tipo, esperados, desde):
         assert respuesta.filas[0].variaciones[0].model_dump() == {
             'saldo_capital': 40.2, 'cartera_improductiva': 3, 'provisiones': 3,
         }
-    assert repo.calls == [dict(desde=desde, hasta=date(2026, 10, 15), agencia='MATRIZ', filtrar_diferidos=True)]
+    assert repo.calls == [dict(
+        desde=date(2026, 10, 1), hasta=date(2026, 10, 15), fechas_base=fechas_base,
+        agencia='MATRIZ', filtrar_diferidos=True,
+    )]
 
 
 @pytest.mark.parametrize('mes,limite,dia_anterior', [
@@ -218,7 +227,8 @@ def test_endpoint_valida_bearer_y_usa_fecha_del_sistema():
     assert response.json()['fecha_inicio'] == '2026-10-05'
     assert response.json()['fecha_fin'] == '2026-10-08'
     assert len(response.json()['dias']) == 4
-    assert repo.calls[0]['desde'] == date(2026, 10, 4)
+    assert repo.calls[0]['desde'] == date(2026, 10, 5)
+    assert repo.calls[0]['fechas_base'] == {date(2026, 10, 4)}
     for tipo in ['cierre_mes_anterior', 'mismo_dia_mes_anterior']:
         response = client.post(ruta, json={**body, 'tipo_variacion': tipo})
         assert response.status_code == 200
@@ -230,12 +240,12 @@ def test_endpoint_valida_bearer_y_usa_fecha_del_sistema():
     assert client.post(ruta, json={'mes': '2026-10'}).status_code == 422
 
 
-@pytest.mark.parametrize('tipo,base,esperados', [
-    ('diaria', '2026-10-04', [20, 10]),
-    ('cierre_mes_anterior', '2026-09-30', [20, 30]),
-    ('mismo_dia_mes_anterior', '2026-09-05', [20, 40]),
+@pytest.mark.parametrize('tipo,base,fechas_base,esperados', [
+    ('diaria', '2026-10-04', {date(2026, 10, 4)}, [20, 10]),
+    ('cierre_mes_anterior', '2026-09-30', {date(2026, 9, 30)}, [20, 30]),
+    ('mismo_dia_mes_anterior', '2026-09-05', {date(2026, 9, 5), date(2026, 9, 6)}, [20, 40]),
 ])
-def test_rango_parcial_usa_cortes_de_comparacion_fuera_del_rango(tipo, base, esperados):
+def test_rango_parcial_usa_cortes_de_comparacion_fuera_del_rango(tipo, base, fechas_base, esperados):
     repo = FakeRepository([
         corte(base, '100'), corte('2026-09-06', '90'),
         corte('2026-10-05', '120'), corte('2026-10-06', '130'),
@@ -245,8 +255,9 @@ def test_rango_parcial_usa_cortes_de_comparacion_fuera_del_rango(tipo, base, esp
     assert [dia.fecha for dia in respuesta.dias] == [date(2026, 10, 5), date(2026, 10, 6)]
     assert [v.saldo_capital for v in respuesta.filas[0].variaciones] == esperados
     assert [fila.codigo_asesor for fila in respuesta.filas] == ['A1']
-    assert repo.calls[0]['desde'] == date.fromisoformat(base)
+    assert repo.calls[0]['desde'] == date(2026, 10, 5)
     assert repo.calls[0]['hasta'] == date(2026, 10, 6)
+    assert repo.calls[0]['fechas_base'] == fechas_base
 
 
 @pytest.mark.parametrize('tipo,bases,esperados', [
@@ -311,7 +322,10 @@ def test_repositorio_agrupa_mes_en_mongo_con_indice_y_completa_solo_fecha_actual
     historico = FakeCollection(['20260930', '20261001'], [row('20261001', 100)])
     actual = FakeCollection(rows=[row('20261002', 120)], ultimo={'as_of': datetime(2026, 10, 2, 15)})
     repo = MongoControlDiarioCarteraRepository({'SituacionCrediticia': historico, 'SituacionCrediticiaActual': actual})
-    cortes = repo.obtener_cortes(desde=date(2026, 9, 30), hasta=date(2026, 10, 2), agencia='MATRIZ', filtrar_diferidos=False)
+    cortes = repo.obtener_cortes(
+        desde=date(2026, 10, 1), hasta=date(2026, 10, 2), fechas_base={date(2026, 9, 30)},
+        agencia='MATRIZ', filtrar_diferidos=False,
+    )
     assert cortes.fechas == {date(2026, 9, 30), date(2026, 10, 1), date(2026, 10, 2)}
     assert len(cortes.asesores) == 2
     llamada = historico.calls[1]
@@ -327,8 +341,36 @@ def test_no_duplica_actual_historico_ni_usa_corte_fuera_de_mes(ultimo):
     historico = FakeCollection(['20261001'])
     actual = FakeCollection(ultimo={'as_of': ultimo} if ultimo else None)
     repo = MongoControlDiarioCarteraRepository({'SituacionCrediticia': historico, 'SituacionCrediticiaActual': actual})
-    repo.obtener_cortes(desde=date(2026, 9, 30), hasta=date(2026, 10, 31), agencia=None, filtrar_diferidos=None)
+    repo.obtener_cortes(
+        desde=date(2026, 10, 1), hasta=date(2026, 10, 31), fechas_base={date(2026, 9, 30)},
+        agencia=None, filtrar_diferidos=None,
+    )
     assert actual.calls == []
+
+
+@pytest.mark.parametrize('fecha_actual,espera_actual', [
+    ('20261001', True),
+    ('20261010', False),
+])
+def test_rango_con_huecos_solo_lee_cortes_de_referencia_y_dias_consultados(fecha_actual, espera_actual):
+    historico = FakeCollection(['20261002', '20261101'], [row('20261101', 100)])
+    actual = FakeCollection(rows=[row(fecha_actual, 120)], ultimo={'as_of': fecha_actual})
+    repo = MongoControlDiarioCarteraRepository({'SituacionCrediticia': historico, 'SituacionCrediticiaActual': actual})
+    cortes = repo.obtener_cortes(
+        desde=date(2026, 11, 1), hasta=date(2026, 11, 2),
+        fechas_base={date(2026, 10, 1), date(2026, 10, 2)},
+        agencia='MATRIZ', filtrar_diferidos=True,
+    )
+    filtro_esperado = {"$or": [
+        {"fecha_corte": {"$gte": "20261101", "$lte": "20261102"}},
+        {"fecha_corte": {"$in": ["20261001", "20261002"]}},
+    ]}
+    assert historico.calls[0][2] == filtro_esperado
+    assert historico.calls[1][1][0]['$match'] == {
+        **filtro_esperado, "EstadoPrestamo": {"$ne": "CANCELADO"}, "Agencia": "MATRIZ",
+    }
+    assert bool(actual.calls) == espera_actual
+    assert (date(2026, 10, 1) in cortes.fechas) == espera_actual
 
 
 def test_fecha_actual_convierte_timestamp_utc_a_fecha_local():

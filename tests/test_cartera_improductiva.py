@@ -343,6 +343,32 @@ def test_detalle_une_por_numero_y_reasigna_sin_reemplazar_importes_historicos():
     assert clientes.consultas == [["1"]]
 
 
+def test_detalle_consulta_en_sql_solo_los_datos_de_titular_incompletos() -> None:
+    mongo = FakeMongoRepository()
+    mongo.actuales[0]["NombreCliente"] = "Cliente del corte"
+    mongo.actuales.append({
+        **_document("3", "SOLO_FIN", nombre="Solo final", saldo=100, no_devenga=0, vencido=1),
+        "NombreCliente": "Nombre del corte",
+        "Cliente": None,
+    })
+    clientes = FakeClientesRepository()
+    service = CarteraImproductivaService(mongo, FakeSqlRepository(), clientes)
+
+    completo = service.obtener_prestamos(_detalle_request())
+    assert completo.prestamos[0].nombre_cliente == "Cliente del corte"
+    assert clientes.consultas == []
+
+    detalle = service.obtener_prestamos(_detalle_request(grupos=[
+        {"codigo_usuario": "ASESOR_ACTUAL", "agencia": "CENTRO"},
+        {"codigo_usuario": "SOLO_FIN", "agencia": "CENTRO"},
+    ]))
+    prestamos = {prestamo.numero_prestamo: prestamo for prestamo in detalle.prestamos}
+
+    assert clientes.consultas == [["2", "3"]]
+    assert (prestamos["2"].nombre_cliente, prestamos["2"].numero_socio) == ("Cliente 2", "2")
+    assert (prestamos["3"].nombre_cliente, prestamos["3"].numero_socio) == ("Nombre del corte", "S3")
+
+
 def test_detalle_incluye_prestamos_ausentes_en_cualquiera_de_los_tres_cortes():
     mongo = FakeMongoRepository()
     mongo.historicos["20260920"].append(_document(
