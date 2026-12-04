@@ -332,14 +332,18 @@ class ResumenColocacionService:
             ),
         )
         comparativos: dict[tuple, _ComparativoColocacion] = {} # type: ignore
+        agrupaciones_por_rango: dict[
+            tuple[date, date], dict[DimensionesColocacion, ColocacionAgrupada]
+        ] = {}
         for nombre, fecha_inicio, fecha_fin in rangos:
-            agrupaciones = self.colocacion_historico_service.obtener_agrupaciones_resumen_por_rango(
-                fecha_inicio,
-                fecha_fin,
-                fecha_hoy,
-                agencias,
-            )
-            for dimensiones, agrupacion in agrupaciones.items():
+            rango = (fecha_inicio, fecha_fin)
+            if rango not in agrupaciones_por_rango:
+                agrupaciones_por_rango[rango] = (
+                    self.colocacion_historico_service.obtener_agrupaciones_resumen_por_rango(
+                        fecha_inicio, fecha_fin, fecha_hoy, agencias,
+                    )
+                )
+            for dimensiones, agrupacion in agrupaciones_por_rango[rango].items():
                 fila = comparativos.setdefault(
                     _clave_dimensiones(dimensiones), _ComparativoColocacion(dimensiones)
                 )

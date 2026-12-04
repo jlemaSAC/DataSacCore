@@ -15,16 +15,19 @@ class MongoMatrizTransicionRepository:
     historico_collection_name = "SituacionCrediticia"
     actual_collection_name = "SituacionCrediticiaActual"
 
-    projection = {
+    _campos_comunes = {
         "_id": 0,
-        "IdPrestamo": 1,
-        "IDPRESTAMO": 1,
-        "id_prestamo": 1,
         "NumeroPrestamo": 1,
         "Calificacion": 1,
         "EstadoPrestamo": 1,
         "CodigoEstadoPrestamo": 1,
         "CodigoEstado": 1,
+        "EsCancelado": 1,
+        "SaldoCapital": 1,
+        "ProvisionRequerida": 1,
+    }
+
+    _campos_filtros_nuevo = {
         "Agencia": 1,
         "IdAgencia": 1,
         "id_agencia": 1,
@@ -37,19 +40,32 @@ class MongoMatrizTransicionRepository:
         "ESDIFERIDO": 1,
         "EsDiferido": 1,
         "Diferido": 1,
-        "EsCancelado": 1,
-        "SaldoCapital": 1,
-        "ProvisionRequerida": 1,
+    }
+
+    _campos_importes_cobranza = {
+        "ValorParaEstarAlDia": 1,
+        "ValorHastaCuotaActual": 1,
+        "ValorCancelarTotal": 1,
+    }
+
+    _matriz_anterior_projection = {
+        **_campos_comunes,
+        **_campos_importes_cobranza,
         "ProvisionConstituida": 1,
         "ProvisionConsituida": 1,
         "ExigibleCapital": 1,
         "ExigibleInteres": 1,
         "ExigibleMora": 1,
         "ExigibleOtros": 1,
-        "ValorParaEstarAlDia": 1,
-        "ValorHastaCuotaActual": 1,
-        "ValorCancelarTotal": 1,
-        "GastoCobranza": 1,
+    }
+
+    _matriz_nuevo_projection = {
+        **_matriz_anterior_projection,
+        **_campos_filtros_nuevo,
+    }
+
+    _detalle_anterior_projection = {
+        **_campos_comunes,
         "Cliente": 1,
         "NumeroCliente": 1,
         "Nombres": 1,
@@ -75,45 +91,14 @@ class MongoMatrizTransicionRepository:
         "G2_Direccion": 1,
         "G2_Telefonos": 1,
         "DiasVencidos": 1,
-        "Plazo": 1,
-        "UltimoPago": 1,
-        "FechaUltimoPago": 1,
-        "as_of": 1,
-        "updated_at": 1,
-        "data_version": 1,
     }
 
-    matriz_projection = {
-        "_id": 0,
-        "NumeroPrestamo": 1,
-        "Calificacion": 1,
-        "EstadoPrestamo": 1,
-        "CodigoEstadoPrestamo": 1,
-        "CodigoEstado": 1,
-        "Agencia": 1,
-        "IdAgencia": 1,
-        "id_agencia": 1,
-        "CodigoAsesor": 1,
-        "CodigoUsuario": 1,
-        "CODIGOUSUARIO": 1,
-        "NombreAsesor": 1,
-        "NombreCompleto": 1,
-        "CargoAsesor": 1,
-        "ESDIFERIDO": 1,
-        "EsDiferido": 1,
-        "Diferido": 1,
-        "EsCancelado": 1,
-        "SaldoCapital": 1,
-        "ProvisionRequerida": 1,
-        "ProvisionConstituida": 1,
-        "ProvisionConsituida": 1,
-        "ExigibleCapital": 1,
-        "ExigibleInteres": 1,
-        "ExigibleMora": 1,
-        "ExigibleOtros": 1,
-        "ValorParaEstarAlDia": 1,
-        "ValorHastaCuotaActual": 1,
-        "ValorCancelarTotal": 1,
+    _detalle_nuevo_projection = {
+        **_detalle_anterior_projection,
+        **_campos_filtros_nuevo,
+        **_campos_importes_cobranza,
+        "GastoCobranza": 1,
+        "Plazo": 1,
     }
 
     catalog_projection = {
@@ -155,7 +140,9 @@ class MongoMatrizTransicionRepository:
             calificacion=calificacion,
             es_actual=True,
         )
-        projection = self.projection if incluir_detalle else self.matriz_projection
+        projection = (
+            self._detalle_nuevo_projection if incluir_detalle else self._matriz_nuevo_projection
+        )
         return list(self.actual.find(filtro, projection=projection))
 
     def obtener_historico_filtrado(
@@ -181,7 +168,9 @@ class MongoMatrizTransicionRepository:
             es_actual=False,
         )
         filtro["fecha_corte"] = fecha_corte
-        projection = self.projection if incluir_detalle else self.matriz_projection
+        projection = (
+            self._detalle_nuevo_projection if incluir_detalle else self._matriz_nuevo_projection
+        )
         cursor = self.historico.find(filtro, projection=projection).hint("fecha_corte_1")
         return list(cursor)
 
@@ -198,7 +187,9 @@ class MongoMatrizTransicionRepository:
             return []
 
         documentos: list[MongoDocument] = []
-        projection = self.projection if incluir_detalle else self.matriz_projection
+        projection = (
+            self._detalle_anterior_projection if incluir_detalle else self._matriz_anterior_projection
+        )
         for inicio in range(0, len(numeros_prestamo), chunk_size):
             numeros = numeros_prestamo[inicio : inicio + chunk_size]
             cursor = self.historico.find(

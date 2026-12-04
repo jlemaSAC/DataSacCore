@@ -40,8 +40,9 @@ class ControlDiarioCarteraService:
                 anterior = fecha - timedelta(days=1)
             comparaciones.append((fecha, anterior))
         cortes = self.repository.obtener_cortes(
-            desde=min(anterior for _, anterior in comparaciones),
+            desde=inicio,
             hasta=fin,
+            fechas_base={anterior for _, anterior in comparaciones if anterior < inicio},
             agencia=request.agencia,
             filtrar_diferidos=request.filtrar_diferidos,
         )

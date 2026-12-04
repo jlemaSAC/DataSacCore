@@ -379,8 +379,15 @@ class CarteraImproductivaService:
     def _completar_clientes(self, filas: list[dict[str, Any]]) -> None:
         if not filas or self.clientes_repository is None:
             return
-        clientes = self.clientes_repository.obtener_clientes([fila["NumeroPrestamo"] for fila in filas])
-        for fila in filas:
+        filas_incompletas = [
+            fila for fila in filas if not fila.get("NombreCliente") or not fila.get("NumeroSocio")
+        ]
+        if not filas_incompletas:
+            return
+        clientes = self.clientes_repository.obtener_clientes(
+            [fila["NumeroPrestamo"] for fila in filas_incompletas]
+        )
+        for fila in filas_incompletas:
             cliente = clientes.get(fila["NumeroPrestamo"], {})
             for campo in ("NombreCliente", "NumeroSocio"):
                 if not fila.get(campo):

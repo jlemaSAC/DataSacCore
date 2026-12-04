@@ -24,6 +24,6 @@ class CortesControlCartera:
 
 class ControlDiarioCarteraRepository(Protocol):
     def obtener_cortes(
-        self, *, desde: date, hasta: date, agencia: str | None,
+        self, *, desde: date, hasta: date, fechas_base: set[date], agencia: str | None,
         filtrar_diferidos: bool | None,
     ) -> CortesControlCartera: ...
